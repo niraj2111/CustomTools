@@ -1,0 +1,4267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Bloom</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        --stage: #0e1013;
+        --panel: #14171b;
+        --line: #262b31;
+        --text: #e9ecee;
+        --muted: #8b939b;
+        --accent: #e3a1ab;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        display: grid;
+        grid-template-columns: 232px 1fr;
+        background: var(--stage);
+        color: var(--text);
+        font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        transition: background 0.2s;
+      }
+      aside {
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+        padding: 18px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        overflow: auto;
+      }
+      h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.02em; }
+      #specimen { color: var(--muted); font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; }
+      .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      button {
+        font: inherit;
+        color: var(--text);
+        background: transparent;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 5px 11px;
+        cursor: pointer;
+      }
+      button:hover { border-color: #3a414a; }
+      button.on { background: var(--text); color: var(--panel); border-color: var(--text); }
+      button:disabled { opacity: 0.6; cursor: progress; }
+      .seedrow { display: flex; gap: 6px; }
+      .seedrow input {
+        flex: 1;
+        min-width: 0;
+        font: inherit;
+        font-variant-numeric: tabular-nums;
+        color: var(--text);
+        background: transparent;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 5px 9px;
+      }
+      .seedrow button { border-radius: 8px; }
+      .slider { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; margin: 6px 0; }
+      .slider span { color: var(--muted); }
+      input[type="range"] { width: 100%; accent-color: var(--accent); }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; }
+      .hint { color: var(--muted); font-size: 11.5px; margin-top: auto; }
+      kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font: inherit; }
+      main { display: grid; place-items: center; padding: 20px; min-height: 0; overflow: hidden; }
+      canvas {
+        max-width: 100%;
+        max-height: calc(100vh - 40px);
+        aspect-ratio: 1000 / 1400;
+        width: auto;
+        height: calc(100vh - 40px);
+        cursor: grab;
+        touch-action: none;
+      }
+      canvas:active { cursor: grabbing; }
+      @media (max-width: 720px) {
+        body { grid-template-columns: 1fr; grid-template-rows: auto auto; height: auto; }
+        aside { border-right: 0; border-bottom: 1px solid var(--line); }
+        canvas { height: auto; width: 100%; max-height: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <div>
+        <h1>Bloom</h1>
+        <div id="specimen"></div>
+      </div>
+
+      <div>
+        <div class="label">Species</div>
+        <div class="chips" id="species"></div>
+      </div>
+
+      <div>
+        <div class="label">Seed</div>
+        <div class="seedrow">
+          <input id="seed" type="number" min="0" />
+          <button id="newBtn" title="New seed (Space)">New</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="label">Growth</div>
+        <label class="slider"><span>Bloom</span><input id="bloom" type="range" min="0" max="1" step="0.01" /></label>
+        <label class="slider"><span>Veins</span><input id="veins" type="range" min="0" max="2" step="0.01" /></label>
+        <div class="row" style="margin-top: 8px">
+          <button id="plantT" title="Show stem, leaves and buds">Whole plant</button>
+          <button id="hiddenT" title="Remove lines hidden behind surfaces">Hidden lines</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="label">Ink</div>
+        <div class="row">
+          <button id="themeT">Night</button>
+          <button id="multiT" title="One colour per layer (petals, veins, centre, stem, leaves)">Multi-pen</button>
+        </div>
+        <label class="slider"><span>Weight</span><input id="weight" type="range" min="0.3" max="3" step="0.05" /></label>
+      </div>
+
+      <div>
+        <div class="label">Export</div>
+        <div class="row">
+          <button id="svgBtn">SVG</button>
+          <button id="pngBtn">PNG</button>
+          <button id="framesBtn" title="60 frames of the bloom opening while turning once around (PNG + SVG), zipped">Frames</button>
+        </div>
+      </div>
+
+      <div class="hint">Drag to orbit · <kbd>Space</kbd> new seed. SVG is grouped into layers per part for multi-pen plotting.</div>
+    </aside>
+
+    <main>
+      <canvas id="c"></canvas>
+    </main>
+
+    <script>
+/* Bloom — generative botanical line drawings
+ * Seeded plants: petals with dichotomous venation, stems, leaves (pinnate / parallel / peltate / compound),
+ * sepals, stamens. Hidden-line removal via a software z-buffer, fold contours via marching squares.
+ * Output is pure polylines (plotter-ready SVG, layered by part).
+ */
+(() => {
+  "use strict";
+
+  const CW = 1000;
+  const CH = 1400;
+  const TAU = Math.PI * 2;
+  const DEG = Math.PI / 180;
+  const GOLD = 137.50776 * DEG;
+
+  // ---------------------------------------------------------------- math
+  const V = (x = 0, y = 0, z = 0) => ({ x, y, z });
+  const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
+  const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+  const mul = (a, s) => ({ x: a.x * s, y: a.y * s, z: a.z * s });
+  const madd = (a, b, s) => ({ x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s });
+  const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  const cross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+  const vlen = (a) => Math.sqrt(dot(a, a));
+  const norm = (a) => {
+    const l = vlen(a);
+    return l < 1e-12 ? V(0, 1, 0) : mul(a, 1 / l);
+  };
+  const lerpV = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t });
+  const rotAxis = (v, k, ang) => {
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
+  };
+  const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const perp = (d) => norm(Math.abs(d.y) < 0.9 ? cross(d, V(0, 1, 0)) : cross(d, V(1, 0, 0)));
+
+  // ---------------------------------------------------------------- random
+  function hash(a, b) {
+    let h = (Math.imul(a | 0, 2654435761) ^ Math.imul((b | 0) + 0x9e3779b9, 1597334677)) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function makeRng(seed) {
+    let a = seed >>> 0;
+    const r = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    return {
+      r,
+      f: (lo = 0, hi = 1) => lo + (hi - lo) * r(),
+      i: (lo, hi) => Math.floor(lo + (hi - lo + 1) * r()),
+      pick: (arr) => arr[Math.floor(r() * arr.length)],
+      chance: (p) => r() < p,
+      j: (s) => (r() * 2 - 1) * s,
+    };
+  }
+  function makeNoise(seed) {
+    const rng = makeRng(seed);
+    const T = new Float32Array(256);
+    for (let i = 0; i < 256; i++) T[i] = rng.r() * 2 - 1;
+    return (x) => {
+      const i = Math.floor(x);
+      const f = x - i;
+      const u = f * f * (3 - 2 * f);
+      return lerp(T[i & 255], T[(i + 1) & 255], u);
+    };
+  }
+
+  // ---------------------------------------------------------------- frames
+  // T = local flower frame: origin o, axis Y, X/Z around it, scale s
+  function frameFromAxis(o, axis, s = 1) {
+    const Y = norm(axis);
+    const X = norm(Math.abs(Y.z) < 0.95 ? cross(Y, V(0, 0, 1)) : cross(Y, V(1, 0, 0)));
+    const Z = cross(X, Y);
+    return { o, X, Y, Z, s };
+  }
+  const Tp = (T, p) => add(T.o, mul(add(add(mul(T.X, p.x), mul(T.Y, p.y)), mul(T.Z, p.z)), T.s));
+  const Td = (T, d) => add(add(mul(T.X, d.x), mul(T.Y, d.y)), mul(T.Z, d.z));
+
+  // ---------------------------------------------------------------- scene container
+  function newScene() {
+    return { surfaces: [], strokes: [], nextId: 0 };
+  }
+  function addSurface(G, fn, nr, nc, layer, opts = {}) {
+    const P = new Float64Array(nr * nc * 3);
+    for (let i = 0; i < nr; i++) {
+      const s = nr === 1 ? 0 : i / (nr - 1);
+      for (let j = 0; j < nc; j++) {
+        const t = nc === 1 ? 0 : j / (nc - 1);
+        const p = fn(s, t);
+        const k = (i * nc + j) * 3;
+        P[k] = p.x;
+        P[k + 1] = p.y;
+        P[k + 2] = p.z;
+      }
+    }
+    const id = G.nextId++;
+    G.surfaces.push({ id, fn, nr, nc, P, layer, periodic: !!opts.periodic, contour: opts.contour !== false });
+    return id;
+  }
+  function addStroke(G, pts, layer, owner = -1) {
+    if (pts && pts.length > 1) G.strokes.push({ pts, layer, owner });
+  }
+
+  // ---------------------------------------------------------------- organ: sheet (petal / leaf / sepal)
+  function profileFn(p) {
+    const q = Math.log(0.5) / Math.log(clamp(p.p, 0.05, 0.95));
+    const tw = p.tw || 0; // a broad, truncated tip (fan-shaped petals) keeps this half-width at the top
+    return (v) => {
+      if (v <= 0) return p.b;
+      if (v >= 1) return tw;
+      const s = Math.max(Math.sin(Math.PI * Math.pow(v, q)), 0);
+      let w = Math.pow(s, v < p.p ? p.eB : p.eT);
+      if (v < p.p) w = p.b + (1 - p.b) * w;
+      if (tw) w = Math.max(w, tw * smooth(p.p, 1, v));
+      return w;
+    };
+  }
+
+  // a sheet is a surface over (a, v): v ∈ [0,1] base→tip, a ∈ [-w(v), w(v)] in half-width units.
+  // Its height field carries cup, fold, ruffle, vein relief (grooves) and a growth offset (contact push).
+  function makeSheet(o) {
+    const M = 40;
+    const w = profileFn(o.prof);
+    const WT = 200;
+    const wmaxT = new Float32Array(WT + 1);
+    let m = 0;
+    for (let i = 0; i <= WT; i++) {
+      m = Math.max(m, w(i / WT));
+      wmaxT[i] = m;
+    }
+    const wmax = (v) => wmaxT[Math.round(clamp(v, 0, 1) * WT)];
+
+    let d = norm(o.dir);
+    let l = norm(sub(o.lat, mul(d, dot(o.lat, d))));
+    let n = cross(d, l);
+    if (dot(n, o.ref) < 0) {
+      l = mul(l, -1);
+      n = mul(n, -1);
+    }
+    const Ps = [o.origin];
+    const Ls = [l];
+    const Ns = [n];
+    let p = o.origin;
+    const step = o.L / M;
+    for (let i = 0; i < M; i++) {
+      const v = (i + 0.5) / M;
+      p = madd(p, d, step);
+      const ang = o.curv ? o.curv(v) / M : 0;
+      if (ang) {
+        d = rotAxis(d, l, -ang);
+        n = rotAxis(n, l, -ang);
+      }
+      if (o.twist) {
+        const tw = o.twist / M;
+        l = rotAxis(l, d, tw);
+        n = rotAxis(n, d, tw);
+      }
+      Ps.push(p);
+      Ls.push(l);
+      Ns.push(n);
+    }
+    const W = o.W;
+    const cup = o.cup || 0;
+    const fold = o.fold || 0;
+    const rf = o.ruffle;
+    const sh = { w, wmax, L: o.L, W, relief: null, off: null, enl: null, bud: null };
+
+    const reliefAt = (a, v) => {
+      const r = sh.relief;
+      if (!r) return 0;
+      const x = clamp(((a + 1.05) / 2.1) * (r.nx - 1), 0, r.nx - 1.001);
+      const y = clamp(v * (r.ny - 1), 0, r.ny - 1.001);
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const D = r.data;
+      const k = iy * r.nx + ix;
+      return lerp(lerp(D[k], D[k + 1], fx), lerp(D[k + r.nx], D[k + r.nx + 1], fx), fy);
+    };
+    const offAt = (a, v) => {
+      const g = sh.off;
+      const u = clamp(a / Math.max(w(v), 1e-4), -1, 1);
+      const x = clamp(((u + 1) / 2) * (g.C - 1), 0, g.C - 1.001);
+      const y = clamp(v * (g.R - 1), 0, g.R - 1.001);
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const D = g.data;
+      const k0 = (iy * g.C + ix) * 3;
+      const k1 = k0 + g.C * 3;
+      const out = [0, 0, 0];
+      for (let c = 0; c < 3; c++) {
+        out[c] = lerp(lerp(D[k0 + c], D[k0 + 3 + c], fx), lerp(D[k1 + c], D[k1 + 3 + c], fx), fy);
+      }
+      return V(out[0], out[1], out[2]);
+    };
+    const frame = (v) => {
+      const fi = clamp(v, 0, 1) * M;
+      const i0 = Math.min(M - 1, Math.floor(fi));
+      const f = fi - i0;
+      return { p: lerpV(Ps[i0], Ps[i0 + 1], f), l: lerpV(Ls[i0], Ls[i0 + 1], f), n: lerpV(Ns[i0], Ns[i0 + 1], f) };
+    };
+    sh.frame = frame;
+    // cross-section curls as a circular arc of fixed width (a bend, not a stretch), so even a
+    // tightly cupped petal rolls like real tissue instead of folding up at its margins
+    const kW = clamp(2 * cup, -2.9, 2.9);
+    const curl = (a) => {
+      if (Math.abs(kW) < 1e-4) return [a * W, W * cup * a * a];
+      const k = kW / W;
+      const s = a * W;
+      return [Math.sin(k * s) / k, (1 - Math.cos(k * s)) / k];
+    };
+    sh.P = (a, v) => {
+      const F = frame(v);
+      const [lat, hc] = curl(a);
+      let h = hc + W * fold * Math.abs(a);
+      if (rf && rf.a) {
+        const wv = Math.max(w(v), 1e-3);
+        const e = clamp(Math.abs(a) / wv, 0, 1);
+        // crinkle bulges outward only (toward the abaxial side), so it never dips into an inner petal
+        h -= W * rf.a * 1.4 * (0.5 + 0.5 * Math.sin(rf.f * TAU * v + (a < 0 ? rf.ph : rf.ph2))) * e * e * e * smooth(0.04, 0.3, v);
+      }
+      if (sh.relief) h -= W * reliefAt(a, v);
+      let q = add(add(F.p, mul(F.l, lat)), mul(F.n, h));
+      if (sh.bud && sh.bud.beta > 0) q = lerpV(q, sh.bud.f(a, v), sh.bud.beta);
+      if (sh.enl) q = add(sh.enl.c, mul(sub(q, sh.enl.c), sh.enl.s));
+      return sh.off ? add(q, offAt(a, v)) : q;
+    };
+    return sh;
+  }
+
+  function sheetSurface(G, sh, layer, rows = 26, cols = 9) {
+    return addSurface(G, (s, t) => sh.P((2 * t - 1) * sh.w(s) * 0.999, s), rows, cols, layer);
+  }
+
+  function edgeFn(sh, serr, teeth) {
+    return (v) => {
+      let a = sh.w(v);
+      if (serr > 0 && v > 0.06 && v < 0.96) {
+        const ph = (v - 0.06) * teeth;
+        const fr = ph - Math.floor(ph);
+        a *= 1 - serr * (1 - Math.pow(fr, 1.6)) * smooth(0.06, 0.2, v);
+      }
+      return a;
+    };
+  }
+
+  // closed outline: left margin up, right margin down, base edge back to start
+  function sheetOutline(G, sh, layer, owner, edge) {
+    // adaptive: subdivide until each step is short in real units, so veins meet the drawn margin exactly
+    const vs = [];
+    const step = 0.5;
+    // measured on the real surface (both margins), so a margin that sweeps quickly round the axis is
+    // still sampled finely enough for every vein ending on it to land on the drawn line
+    const rec = (v0, v1, depth) => {
+      const a0 = sh.P(-edge(v0), v0);
+      const a1 = sh.P(-edge(v1), v1);
+      const b0 = sh.P(edge(v0), v0);
+      const b1 = sh.P(edge(v1), v1);
+      const L2 = Math.max(dot(sub(a1, a0), sub(a1, a0)), dot(sub(b1, b0), sub(b1, b0)));
+      const vm = (v0 + v1) / 2;
+      const am = sh.P(-edge(vm), vm);
+      const bm = sh.P(edge(vm), vm);
+      const bow = Math.max(vlen(sub(am, lerpV(a0, a1, 0.5))), vlen(sub(bm, lerpV(b0, b1, 0.5))));
+      if (depth < 12 && (L2 > step * step || bow > 0.03)) {
+        const vm = (v0 + v1) / 2;
+        rec(v0, vm, depth + 1);
+        rec(vm, v1, depth + 1);
+      } else vs.push(v1);
+    };
+    vs.push(0);
+    for (let i = 0; i < 48; i++) rec(i / 48, (i + 1) / 48, 0);
+    const pts = [];
+    for (const v of vs) pts.push(sh.P(-edge(v), v));
+    // a truncated or notched tip has a top edge of its own
+    const e1 = edge(1);
+    if (e1 > 1e-3) for (let k = 1; k < 24; k++) pts.push(sh.P(lerp(-e1, e1, k / 24), 1));
+    for (let i = vs.length - 1; i >= 0; i--) pts.push(sh.P(edge(vs[i]), vs[i]));
+    const b = edge(0);
+    for (let k = 1; k <= 6; k++) pts.push(sh.P(lerp(b, -b, k / 6), 0));
+    addStroke(G, pts, layer, owner);
+  }
+
+  // ------------------------------------------------ venation networks (param space; every vein starts on
+  // another vein or the base, and ends on the margin, the apex or another vein — no loose ends)
+
+  // midrib half-width in a-units, tapering to the apex
+  const midribW = (sh, k) => (v) => Math.min(0.8 * sh.w(v), k * (1 - v) * (0.4 + sh.wmax(v)));
+
+  function midribLoop(sh, k) {
+    const mr = midribW(sh, k);
+    const pts = [];
+    for (let i = 0; i <= 48; i++) {
+      const v = i / 48;
+      pts.push([-mr(v), v]);
+    }
+    for (let i = 47; i >= 0; i--) {
+      const v = i / 48;
+      pts.push([mr(v), v]);
+    }
+    return { pts, rank: 0 };
+  }
+
+  // dichotomous fan (petals): veins share their parent's path up to the fork, then diverge
+  function veinsTree(sh, rng, noise, cfg) {
+    const out = [];
+    const nTerm = Math.max(cfg.primaries, cfg.nTerm);
+    const lanes = [];
+    for (let i = 0; i < nTerm; i++) {
+      const base = nTerm === 1 ? 0 : lerp(-0.9, 0.9, i / (nTerm - 1));
+      lanes.push(base + rng.j(0.25 / nTerm));
+    }
+    const spacing = 1.8 / nTerm;
+    const scaleAt = (v) => lerp(sh.wmax(v), sh.w(v), cfg.conv);
+    // trace lane function from vs to ve; stop exactly on the margin if it reaches it
+    const trace = (fn, vs, ve) => {
+      const pts = [];
+      const N = Math.max(4, Math.ceil((ve - vs) * 70));
+      let prevV = vs;
+      for (let k = 0; k <= N; k++) {
+        const v = lerp(vs, ve, k / N);
+        const a = fn(v) * scaleAt(v);
+        const wv = sh.w(v);
+        if (k > 0 && Math.abs(a) >= wv) {
+          let lo = prevV;
+          let hi = v;
+          for (let it = 0; it < 18; it++) {
+            const mid = (lo + hi) / 2;
+            if (Math.abs(fn(mid) * scaleAt(mid)) >= sh.w(mid)) hi = mid;
+            else lo = mid;
+          }
+          const s = Math.sign(fn(hi)) || 1;
+          pts.push([s * sh.w(hi), hi]);
+          return { pts, ended: true };
+        }
+        pts.push([a, v]);
+        prevV = v;
+      }
+      return { pts, ended: false };
+    };
+    // 1) lay down the whole network (all randomness here, independent of growth stage)
+    const build = (sl, vs, parentFn, depth) => {
+      const ln = sl.reduce((s, x) => s + x, 0) / sl.length;
+      const seed = rng.f(0, 100);
+      const amp = depth === 0 ? 0.02 : 0.22 * spacing;
+      const mk = (target) => (v) => lerp(parentFn(v), target + noise(v * 4 + seed) * amp, smooth(vs, vs + 0.14, v));
+      const fn = mk(ln);
+      const node = { fn, vs, depth, kids: [] };
+      if (sl.length === 1) return node;
+      if (vs > 0.78) {
+        node.ve = vs;
+        node.kids = sl.map((x) => ({ fn: mk(x), vs, depth: depth + 1, kids: [] }));
+        return node;
+      }
+      node.ve = Math.min(0.82, vs + rng.f(0.06, 0.2));
+      const cut = clamp(Math.round(sl.length / 2 + rng.j(sl.length * 0.2)), 1, sl.length - 1);
+      node.kids = [build(sl.slice(0, cut), node.ve, fn, depth + 1), build(sl.slice(cut), node.ve, fn, depth + 1)];
+      return node;
+    };
+    const roots = [];
+    const P = cfg.primaries;
+    let start = 0;
+    for (let g = 0; g < P; g++) {
+      const end = Math.round(((g + 1) * nTerm) / P);
+      const group = lanes.slice(start, end);
+      start = end;
+      if (group.length) roots.push(build(group, 0, () => 0, 0));
+    }
+    let maxDepth = 0;
+    const walk = (n) => {
+      maxDepth = Math.max(maxDepth, n.depth);
+      n.kids.forEach(walk);
+    };
+    roots.forEach(walk);
+    // 2) emit what has grown: orders up to the current depth; an ungrown fork runs on as one vein
+    const grow = cfg.grow ?? 1;
+    const shown = Math.floor(lerp(0, maxDepth, Math.pow(clamp(grow, 0, 1), 0.7)) + 1e-9);
+    const terminal = (n) => {
+      const r = trace(n.fn, n.vs, 1);
+      if (!r.ended) r.pts[r.pts.length - 1] = [0, 1];
+      out.push({ pts: r.pts, rank: n.depth });
+    };
+    const emit = (n) => {
+      if (!n.kids.length || n.depth >= shown) return terminal(n);
+      if (n.ve > n.vs) {
+        const r = trace(n.fn, n.vs, n.ve);
+        out.push({ pts: r.pts, rank: n.depth });
+        if (r.ended) return;
+      }
+      n.kids.forEach(emit);
+    };
+    roots.forEach(emit);
+    if (cfg.midrib) out.push(midribLoop(sh, 0.03));
+    return out;
+  }
+
+  // pinnate (dicot leaves): midrib, secondaries from the midrib to an intramarginal loop or to the
+  // margin teeth, tertiaries bridging neighbouring secondaries
+  function veinsPinnate(sh, rng, n, loops, tert, edge) {
+    const out = [midribLoop(sh, 0.035)];
+    const mr = midribW(sh, 0.035);
+    const vs = [];
+    for (let i = 0; i < n; i++) vs.push(lerp(0.06, 0.8, (i + 0.5) / n) + rng.j(0.22 / n));
+    for (const side of [-1, 1]) {
+      const secs = [];
+      for (let i = 0; i < n; i++) {
+        const vi = vs[i] + (side > 0 ? 0.35 / n : 0) * (rng.r() < 0.6 ? 1 : 0);
+        const rise = lerp(0.2, 0.1, vi) * rng.f(0.85, 1.15);
+        const pts = [];
+        for (let k = 0; k <= 16; k++) {
+          const s = k / 16;
+          const v = Math.min(0.99, vi + rise * Math.pow(s, 1.5));
+          const target = loops ? 0.84 * sh.w(v) : edge(v);
+          pts.push([side * lerp(mr(v), target, s), v]);
+        }
+        secs.push(pts);
+        out.push({ pts, rank: 1 });
+      }
+      if (loops) {
+        for (let i = 0; i < secs.length; i++) {
+          const va = secs[i][secs[i].length - 1][1];
+          const vb = i < secs.length - 1 ? secs[i + 1][secs[i + 1].length - 1][1] : 1;
+          if (vb <= va) continue;
+          const pts = [];
+          for (let k = 0; k <= 12; k++) {
+            const v = lerp(va, vb, k / 12);
+            pts.push([side * 0.84 * sh.w(v) * (1 - 0.06 * Math.sin((Math.PI * k) / 12)), v]);
+          }
+          out.push({ pts, rank: 2 });
+        }
+      }
+      if (tert) {
+        for (let i = 0; i < secs.length - 1; i++) {
+          for (const m of [0.38, 0.66]) {
+            const A = secs[i][Math.round(m * 16)];
+            const B = secs[i + 1][Math.round(m * 0.85 * 16)];
+            const pts = [];
+            for (let k = 0; k <= 6; k++) {
+              const t = k / 6;
+              pts.push([lerp(A[0], B[0], t) + Math.sin(Math.PI * t) * 0.02 * side, lerp(A[1], B[1], t)]);
+            }
+            out.push({ pts, rank: 3 });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // parallel (monocot leaves): base edge to apex
+  function veinsParallel(sh, n) {
+    const out = [midribLoop(sh, 0.03)];
+    for (let i = 0; i < n; i++) {
+      const lane = lerp(-0.86, 0.86, n === 1 ? 0.5 : i / (n - 1));
+      if (Math.abs(lane) < 0.08) continue;
+      const pts = [];
+      for (let k = 0; k <= 50; k++) {
+        const v = k / 50;
+        pts.push([lane * sh.w(v), v]);
+      }
+      out.push({ pts, rank: 1 });
+    }
+    return out;
+  }
+
+  // emboss the coarse veins into the surface as grooves
+  function buildRelief(sh, veins, depth, maxRank) {
+    const nx = 72;
+    const ny = clamp(Math.round((72 * (sh.L / sh.W)) / 2.1), 40, 260);
+    const data = new Float32Array(nx * ny);
+    const width = 0.07;
+    const rx = (width / 2.1) * (nx - 1);
+    const ry = ((width * sh.W) / sh.L) * (ny - 1);
+    for (const vn of veins) {
+      if (vn.rank > maxRank) continue;
+      const dep = depth * (vn.rank === 0 ? 1 : vn.rank === 1 ? 0.75 : 0.5);
+      const P = vn.pts;
+      for (let i = 1; i < P.length; i++) {
+        const [a0, v0] = P[i - 1];
+        const [a1, v1] = P[i];
+        const x0 = ((a0 + 1.05) / 2.1) * (nx - 1);
+        const y0 = v0 * (ny - 1);
+        const x1 = ((a1 + 1.05) / 2.1) * (nx - 1);
+        const y1 = v1 * (ny - 1);
+        const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const cx = lerp(x0, x1, t);
+          const cy = lerp(y0, y1, t);
+          const v = cy / (ny - 1);
+          const dd = dep * (1 - smooth(0.75, 1, v)) * smooth(0, 0.06, v);
+          const R = 2.2;
+          for (let iy = Math.max(0, Math.floor(cy - ry * R)); iy <= Math.min(ny - 1, Math.ceil(cy + ry * R)); iy++) {
+            for (let ix = Math.max(0, Math.floor(cx - rx * R)); ix <= Math.min(nx - 1, Math.ceil(cx + rx * R)); ix++) {
+              const e = ((ix - cx) / rx) ** 2 + ((iy - cy) / ry) ** 2;
+              const val = dd * Math.exp(-e);
+              const k = iy * nx + ix;
+              if (val > data[k]) data[k] = val;
+            }
+          }
+        }
+      }
+    }
+    return { nx, ny, data };
+  }
+
+  // veins stay inside the drawn margin (serrations and notches included), and any vein that reaches the
+  // margin finishes exactly on it
+  const drawVeins = (G, sh, veins, layer, owner, edge) => {
+    for (const vn0 of veins) {
+      // follow the surface between the tree's points (it may bend sharply, e.g. into a notched tip)
+      const src = vn0.pts;
+      const dense = [src[0]];
+      for (let i = 1; i < src.length; i++) {
+        const [a0, v0] = src[i - 1];
+        const [a1, v1] = src[i];
+        const m = Math.max(1, Math.ceil(Math.max(Math.abs(v1 - v0) / 0.012, Math.abs(a1 - a0) / 0.03)));
+        for (let k = 1; k <= m; k++) dense.push([lerp(a0, a1, k / m), lerp(v0, v1, k / m)]);
+      }
+      const vn = { ...vn0, pts: dense };
+      const n = vn.pts.length;
+      const pts = vn.pts.map(([a, v], i) => {
+        if (!edge) return sh.P(a, v);
+        const e = edge(clamp(v, 0, 1));
+        let b = clamp(a, -e, e);
+        if ((i === 0 || i === n - 1) && Math.abs(a) > 0.94 * e && v > 0.02) b = Math.sign(a) * e;
+        return sh.P(b, v);
+      });
+      addStroke(G, pts, layer, owner);
+    }
+  };
+
+  // ------------------------------------------------ petals as nested layers
+  // Every petal and sepal is built directly in the flower's own spherical coordinates about the
+  // receptacle: a point is (distance d from the centre, azimuth θ, polar angle ψ from the axis), and
+  // each petal is a single-valued layer ψ(d, θ). Petals are laid down inner → outer; each new layer is
+  // lifted just above whatever has already grown at the same (d, θ) — a gentle bend that carries on
+  // toward the tip and is eased across the width. Layers ordered like that cannot cross, at any bloom
+  // stage, and the result changes continuously with the bloom slider (no search, no iteration).
+  const CLAW = 0.12;
+  function makeShellOcc(Dmax) {
+    const NT = 360;
+    const ND = 240;
+    const RAD = 8; // influence radius in bins: a grown layer is felt a little before it is reached
+    const SLOPE = 0.02; // falloff of that influence (radians per bin) — keeps the field gently sloped
+    const FADE = 6; // beyond the radius the influence dies away, steeply but continuously
+    const fall = (k) => {
+      const ak = Math.abs(k);
+      return SLOPE * Math.min(ak, RAD) + 0.25 * Math.max(0, ak - RAD);
+    };
+    const RR = RAD + FADE;
+    const M = new Float32Array(NT * ND).fill(-1);
+    // scratch raster for one layer: the highest point in each bin, and where exactly in the bin it is
+    // (so the dilated field moves smoothly as the point moves, not in whole-bin steps)
+    const Tmp = new Float32Array(NT * ND).fill(-1);
+    const Fd = new Float32Array(NT * ND);
+    const Ft = new Float32Array(NT * ND);
+    const Tmp2 = new Float32Array(NT * ND).fill(-1);
+    const Ft2 = new Float32Array(NT * ND);
+    const touched = new Uint8Array(NT);
+    let dLo = ND;
+    let dHi = -1;
+    const ft = (th) => {
+      let f = ((th + Math.PI) / TAU) * NT;
+      f %= NT;
+      return f < 0 ? f + NT : f;
+    };
+    return {
+      Dmax,
+      binD: Dmax / ND,
+      binT: TAU / NT,
+      // record one layer: points go into a scratch raster, then it is dilated with a soft cone and
+      // merged, so the stored field changes continuously as layers move
+      put(th, d, ps) {
+        if (d >= Dmax || d < 0) return;
+        const fdv = (d / Dmax) * ND;
+        const kd = Math.min(ND - 1, Math.floor(fdv));
+        const ftv = ft(th);
+        const t = Math.floor(ftv) % NT;
+        const k = t * ND + kd;
+        if (ps > Tmp[k]) {
+          Tmp[k] = ps;
+          Fd[k] = fdv - kd;
+          Ft[k] = ftv - Math.floor(ftv);
+        }
+        touched[t] = 1;
+        if (kd < dLo) dLo = kd;
+        if (kd > dHi) dHi = kd;
+      },
+      commit() {
+        if (dHi < 0) return;
+        const d0 = Math.max(0, dLo - RR);
+        const d1 = Math.min(ND - 1, dHi + RR);
+        const cols = [];
+        const near = new Uint8Array(NT);
+        for (let t = 0; t < NT; t++) {
+          if (!touched[t]) continue;
+          cols.push(t);
+          for (let k = -RR; k <= RR; k++) near[(t + k + NT) % NT] = 1;
+        }
+        // along d (touched columns): distance from each bin's centre to the source point itself
+        for (const t of cols) {
+          const row = t * ND;
+          for (let d = d0; d <= d1; d++) {
+            let m = -1;
+            let mt = 0.5;
+            for (let k = -RR; k <= RR; k++) {
+              const dd = d + k;
+              if (dd < 0 || dd >= ND) continue;
+              const v = Tmp[row + dd];
+              if (v >= 0) {
+                const c = v - fall(Math.max(0, Math.abs(d + 0.5 - (dd + Fd[row + dd])) - 0.5));
+                if (c > m) {
+                  m = c;
+                  mt = Ft[row + dd];
+                }
+              }
+            }
+            Tmp2[row + d] = m;
+            Ft2[row + d] = mt;
+          }
+        }
+        // along θ (wrapping), then merge
+        for (let t = 0; t < NT; t++) {
+          if (!near[t]) continue;
+          for (let d = d0; d <= d1; d++) {
+            let m = -1;
+            for (let k = -RR; k <= RR; k++) {
+              const tt = (t + k + NT) % NT;
+              if (!touched[tt]) continue;
+              const v = Tmp2[tt * ND + d];
+              if (v >= 0) {
+                const c = v - fall(Math.max(0, Math.abs(t + 0.5 - (t + k + Ft2[tt * ND + d])) - 0.5));
+                if (c > m) m = c;
+              }
+            }
+            const idx = t * ND + d;
+            if (m > M[idx]) M[idx] = m;
+          }
+        }
+        for (const t of cols) {
+          for (let d = 0; d < ND; d++) {
+            Tmp[t * ND + d] = -1;
+            Tmp2[t * ND + d] = -1;
+          }
+          touched[t] = 0;
+        }
+        dLo = ND;
+        dHi = -1;
+      },
+      // largest polar angle already grown in the box [th0, th1] × [d0, d1]; the field is gently sloped
+      // (soft dilation), so a cell entering the box changes the answer only slightly
+      box(th0, th1, d0, d1) {
+        // bins overlapping the box count in full; bins just outside count less the further out they
+        // are (at the field's own slope), so the answer changes smoothly as the box moves
+        let m = -1;
+        const E = 2;
+        const lt = ((th0 + Math.PI) / TAU) * NT; // box edges in bin units (θ unwrapped from th0)
+        const ht = lt + ((th1 - th0) / TAU) * NT;
+        const ld = (d0 / Dmax) * ND;
+        const hd = (d1 / Dmax) * ND;
+        const full = th1 - th0 >= TAU;
+        const a0 = full ? Math.floor(lt) : Math.floor(lt) - E;
+        const a1 = full ? Math.floor(lt) + NT - 1 : Math.ceil(ht) + E;
+        const k0 = clamp(Math.floor(ld) - E, 0, ND - 1);
+        const k1 = clamp(Math.ceil(hd) + E, 0, ND - 1);
+        for (let a = a0; a <= a1; a++) {
+          const ot = full ? 0 : Math.max(0, lt - (a + 1), a - ht);
+          const row = (((a % NT) + NT) % NT) * ND;
+          for (let k = k0; k <= k1; k++) {
+            const v = M[row + k];
+            if (v < 0) continue;
+            const od = Math.max(0, ld - (k + 1), k - hd);
+            const c = v - SLOPE * (ot + od);
+            if (c > m) m = c;
+          }
+        }
+        return m;
+      },
+      at(th, d) {
+        const x = ft(th) - 0.5;
+        const y = clamp((d / Dmax) * ND - 0.5, 0, ND - 1.001);
+        const x0 = Math.floor(x);
+        const fx = x - x0;
+        const t0 = ((x0 % NT) + NT) % NT;
+        const t1 = (t0 + 1) % NT;
+        const y0 = Math.floor(y);
+        const fy = y - y0;
+        const g = (t, dd) => M[t * ND + dd];
+        const a = lerp(g(t0, y0), g(t1, y0), fx);
+        const c = lerp(g(t0, y0 + 1), g(t1, y0 + 1), fx);
+        return lerp(a, c, fy);
+      },
+    };
+  }
+
+  // local spherical coordinates of a world point, for registering non-petal parts (disc, pod, cone…)
+  function toShell(T, cy, p) {
+    const q = sub(p, T.o);
+    const x = dot(q, T.X) / T.s;
+    const y = dot(q, T.Y) / T.s - cy;
+    const z = dot(q, T.Z) / T.s;
+    const hr = Math.hypot(x, z);
+    return [Math.hypot(hr, y), Math.atan2(z, x), Math.atan2(hr, y)];
+  }
+  function registerPoints(occ, T, cy, P) {
+    for (let i = 0; i < P.length; i += 3) {
+      const [d, th, ps] = toShell(T, cy, V(P[i], P[i + 1], P[i + 2]));
+      occ.put(th, d, ps);
+    }
+    occ.commit();
+  }
+
+  // a petal as a layer: midline in the meridian plane (lean + arch/reflex), cross-section as a bend of
+  // fixed width (curl, fold, crinkle, vein grooves, twist), all mapped onto the shell coordinates
+  function makeLayer(o) {
+    const w = profileFn(o.prof);
+    const WT = 200;
+    const wmaxT = new Float32Array(WT + 1);
+    let m = 0;
+    for (let i = 0; i <= WT; i++) {
+      m = Math.max(m, w(i / WT));
+      wmaxT[i] = m;
+    }
+    const wmax = (v) => wmaxT[Math.round(clamp(v, 0, 1) * WT)];
+    const N = 64;
+    const D = new Float64Array(N + 1);
+    const PS = new Float64Array(N + 1);
+    let x = o.r;
+    let y = o.y0;
+    let ph = o.tilt;
+    const pol = (x, y) => [Math.hypot(x, y - o.cy), Math.atan2(x, y - o.cy)];
+    [D[0], PS[0]] = pol(x, y);
+    for (let i = 0; i < N; i++) {
+      const v = (i + 0.5) / N;
+      ph -= o.curv(v) / N;
+      x += (Math.sin(ph) * o.L) / N;
+      y += (Math.cos(ph) * o.L) / N;
+      const [d, p] = pol(Math.max(x, 1e-3), y);
+      D[i + 1] = Math.max(d, D[i] + (0.25 * o.L) / N); // distance from the centre keeps growing along the petal
+      PS[i + 1] = clamp(p, 0.01, Math.PI - 0.01);
+    }
+    const mid = (v) => {
+      const f = clamp(v, 0, 1) * N;
+      const i = Math.min(N - 1, Math.floor(f));
+      const t = f - i;
+      return [lerp(D[i], D[i + 1], t), lerp(PS[i], PS[i + 1], t)];
+    };
+    const W = o.W;
+    const kW = clamp(2 * (o.cup || 0), -1.45, 1.45); // curl stays under a right angle: no self-overlap
+    const rf = o.ruffle;
+    const sh = { w, wmax, L: o.L, W, relief: null, off: null };
+    const reliefAt = (a, v) => {
+      const r = sh.relief;
+      if (!r) return 0;
+      const xx = clamp(((a + 1.05) / 2.1) * (r.nx - 1), 0, r.nx - 1.001);
+      const yy = clamp(v * (r.ny - 1), 0, r.ny - 1.001);
+      const ix = Math.floor(xx);
+      const iy = Math.floor(yy);
+      const fx = xx - ix;
+      const fy = yy - iy;
+      const R = r.data;
+      const k = iy * r.nx + ix;
+      return lerp(lerp(R[k], R[k + 1], fx), lerp(R[k + r.nx], R[k + r.nx + 1], fx), fy);
+    };
+    const offAt = (a, v) => {
+      const g = sh.off;
+      const u = clamp(a / Math.max(w(v), 1e-4), -1, 1);
+      const xx = clamp(((u + 1) / 2) * (g.C - 1), 0, g.C - 1.001);
+      const yy = clamp(v * (g.R - 1), 0, g.R - 1.001);
+      const ix = Math.floor(xx);
+      const iy = Math.floor(yy);
+      const fx = xx - ix;
+      const fy = yy - iy;
+      const k = iy * g.C + ix;
+      return lerp(lerp(g.data[k], g.data[k + 1], fx), lerp(g.data[k + g.C], g.data[k + g.C + 1], fx), fy);
+    };
+    sh.sph = (a, v) => {
+      // a notched tip: the middle of the top edge is drawn back toward the base
+      let vm = v;
+      if (o.notch) {
+        // k lobes leave k-1 dips in the top edge (two lobes: a single central notch)
+        const u = a / Math.max(w(v), 1e-4);
+        const k = o.lobes || 2;
+        let g = 0;
+        for (let j = 1; j < k; j++) g = Math.max(g, 1 - ((u - (-1 + (2 * j) / k)) * k) ** 2);
+        vm = v - o.notch * smooth(0.7, 1, v) * g;
+      }
+      const [d, pm] = mid(vm);
+      const s = a * W;
+      // going round the axis already curves the petal (curvature cot ψ / d toward the inside); the
+      // curl adds only what the design needs on top, so a petal's cup is the same as designed
+      const kd = clamp(kW / W - 1 / (Math.tan(pm) * d), -0.35 / W, 1.45 / W);
+      let lat;
+      let h;
+      if (Math.abs(kd * W) < 1e-4) {
+        lat = s;
+        h = 0;
+      } else {
+        lat = Math.sin(kd * s) / kd;
+        h = (1 - Math.cos(kd * s)) / kd;
+      }
+      // an oblique petal: its upper part swept to one side (frangipani, a propeller blade)
+      if (o.skew) lat += o.skew * W * v * v;
+      h += W * (o.fold || 0) * Math.abs(a);
+      if (rf && rf.a) {
+        const wv = Math.max(w(v), 1e-3);
+        const e = clamp(Math.abs(a) / wv, 0, 1);
+        // the two margins ruffle out of phase, so the ruffle dies away where they meet at a narrow tip
+        // (otherwise the tip would be torn between two heights)
+        const narrow = smooth(0.02, 0.3, wv / Math.max(wmax(1), 1e-3));
+        h -= W * rf.a * 1.4 * (0.5 + 0.5 * Math.sin(rf.f * TAU * v + (a < 0 ? rf.ph : rf.ph2))) * e * e * e * smooth(0.04, 0.3, v) * narrow;
+      }
+      if (sh.relief) h -= W * reliefAt(a, v);
+      // a contorted corolla: the blade is rolled about its midrib (one edge raised, the other tucked
+      // under), and the tucked edge curls further over — so each petal's raised edge lies over the next
+      // one's tucked edge all the way round
+      if (o.roll) {
+        const wv = Math.max(w(v), 1e-3);
+        const side = clamp(a / wv, -1, 1) * Math.sign(o.roll);
+        if (o.curl && side < 0) h += W * o.curl * wv * side * side;
+        const r = o.roll * smooth(0, 0.1, v);
+        const c = Math.cos(r);
+        const sn = Math.sin(r);
+        [lat, h] = [lat * c - h * sn, lat * sn + h * c];
+      }
+      const tw = (o.twist || 0) * v;
+      if (tw) {
+        const c = Math.cos(tw);
+        const sn = Math.sin(tw);
+        [lat, h] = [lat * c - h * sn, lat * sn + h * c];
+      }
+      // near the axis a petal can be wider than the circle it sits on: its spread saturates smoothly
+      // (it bunches, as inner rose and peony petals do) instead of wrapping past a full turn
+      // the petal keeps its true width when it is lifted: the spread round the axis is measured on the
+      // circle the lifted petal actually sits on (a petal swung outward spans a smaller angle)
+      const ps0 = pm - h / d;
+      const ps = clamp(ps0 + (sh.off ? offAt(a, v) : 0), 0.002, Math.PI - 0.002);
+      const rho = Math.max(d * Math.max(Math.sin(ps), Math.sin(pm)), d * 0.08);
+      const TH = 0.8 * Math.PI;
+      const th = o.phi + TH * Math.tanh(lat / rho / TH);
+      return [d, th, ps, ps0];
+    };
+    sh.P = (a, v) => {
+      const [d, th, ps] = sh.sph(a, v);
+      const sp = Math.sin(ps);
+      return Tp(o.T, V(d * sp * Math.cos(th), o.cy + d * Math.cos(ps), d * sp * Math.sin(th)));
+    };
+    return sh;
+  }
+
+  // lift a new layer above everything already grown at the same (d, θ); exact at the mesh vertices
+  function layOnto(sh, occ, R, C, thick) {
+    sh.off = null;
+    const i0 = Math.ceil(CLAW * (R - 1)); // the claw, where petals attach side by side, is not layered
+    const raw = new Float64Array(R * C);
+    const sample = () => {
+      const S = [];
+      for (let i = 0; i < R; i++) {
+        const v = i / (R - 1);
+        for (let j = 0; j < C; j++) S.push(sh.sph((-1 + (2 * j) / (C - 1)) * sh.w(v) * 0.999, v));
+      }
+      return S;
+    };
+    // what each vertex needs (relative to its unlifted angle) to clear the box of space reaching
+    // halfway to its neighbours; only ever grows between passes
+    const measure = (S) => {
+      let grew = 0;
+      for (let i = i0; i < R; i++) {
+        for (let j = 0; j < C; j++) {
+          const [d, th, , ps0] = S[i * C + j];
+          let t0 = th;
+          let t1 = th;
+          let d0 = d;
+          let d1 = d;
+          for (let di = -1; di <= 1; di++) {
+            for (let dj = -1; dj <= 1; dj++) {
+              const n = S[clamp(i + di, 0, R - 1) * C + clamp(j + dj, 0, C - 1)];
+              let t = n[1];
+              while (t - th > Math.PI) t -= TAU;
+              while (th - t > Math.PI) t += TAU;
+              const hm = (th + t) / 2;
+              if (hm < t0) t0 = hm;
+              if (hm > t1) t1 = hm;
+              const dm = (d + n[0]) / 2;
+              if (dm < d0) d0 = dm;
+              if (dm > d1) d1 = dm;
+            }
+          }
+          const mOcc = Math.max(occ.box(t0, t1, d0, d1), occ.at(th, d));
+          if (mOcc < 0) continue;
+          const g = Math.min(0.12, thick / Math.max(d, 1));
+          const n = mOcc + g - ps0;
+          if (n > raw[i * C + j]) {
+            grew = Math.max(grew, n - raw[i * C + j]);
+            raw[i * C + j] = n;
+          }
+        }
+      }
+      return grew;
+    };
+    const r = 1;
+    const filt = (src, rad, op) => {
+      const out = new Float64Array(R * C);
+      for (let i = 0; i < R; i++) {
+        for (let j = 0; j < C; j++) {
+          let m = 0;
+          let n = 0;
+          for (let di = -rad; di <= rad; di++) {
+            const ii = i + di;
+            if (ii < 0 || ii >= R) continue;
+            for (let dj = -rad; dj <= rad; dj++) {
+              const jj = j + dj;
+              if (jj < 0 || jj >= C) continue;
+              const v = src[ii * C + jj];
+              if (op === "max") {
+                if (v > m) m = v;
+              } else {
+                m += v;
+                n++;
+              }
+            }
+          }
+          out[i * C + j] = op === "max" ? m : m / n;
+        }
+      }
+      return out;
+    };
+    const wTop = Math.max(sh.wmax(1), 1e-3);
+    const shape = () => {
+      const need = Float64Array.from(raw);
+      // a pressed petal stays deflected toward its tip (relaxing)
+      const dec = Math.pow(0.85, 1 / (R - 1));
+      for (let j = 0; j < C; j++) for (let i = 1; i < R; i++) need[i * C + j] = Math.max(need[i * C + j], need[(i - 1) * C + j] * dec);
+      // a petal bends as a whole rather than dimpling: each row is lifted nearly evenly across its
+      // width (a swing outward about the base), never pushed into local dents and bulges
+      for (let i = 0; i < R; i++) {
+        let m = 0;
+        for (let j = 0; j < C; j++) m = Math.max(m, need[i * C + j]);
+        for (let j = 0; j < C; j++) need[i * C + j] = Math.max(need[i * C + j], 0.9 * m);
+      }
+      // smooth envelope that never drops below the requirement: widen every peak (max filter of radius
+      // 2r), then blur twice with radius r — an average over cells that each already cover the point
+      const env = filt(filt(filt(need, 2 * r, "max"), r, "avg"), r, "avg");
+      for (let k = 0; k < R * C; k++) need[k] = Math.max(need[k], env[k]);
+      // where the petal narrows to its tip the two margins meet, so they are lifted alike
+      for (let i = 0; i < R; i++) {
+        const t = smooth(0.02, 0.3, sh.w(i / (R - 1)) / wTop);
+        if (t >= 1) continue;
+        let m = 0;
+        for (let j = 0; j < C; j++) m = Math.max(m, need[i * C + j]);
+        for (let j = 0; j < C; j++) need[i * C + j] = lerp(m, need[i * C + j], t);
+      }
+      return need;
+    };
+    measure(sample());
+    if (!raw.some((x) => x > 0)) return;
+    // lifting a petal narrows the angle it spans, which moves its vertices: re-measure from where they
+    // now sit until the requirement settles
+    // (a fixed number of passes, so the result changes smoothly with the bloom)
+    for (let pass = 0; pass < 3; pass++) {
+      sh.off = { R, C, data: shape() };
+      measure(sample());
+    }
+    sh.off = { R, C, data: shape() };
+  }
+
+  function registerLayer(sh, occ) {
+    const Kv = clamp(Math.ceil(sh.L / occ.binD), 30, 300);
+    for (let k = 0; k <= Kv; k++) {
+      const v = k / Kv;
+      if (v < CLAW) continue;
+      const wv = sh.w(v) * 0.999;
+      const a = sh.sph(-wv, v);
+      const b = sh.sph(wv, v);
+      let span = Math.abs(b[1] - a[1]);
+      const Ku = clamp(Math.ceil(span / occ.binT), 6, 360);
+      for (let q = 0; q <= Ku; q++) {
+        const [d, th, ps] = sh.sph(lerp(-wv, wv, q / Ku), v);
+        occ.put(th, d, ps);
+      }
+    }
+    occ.commit();
+  }
+
+  // ---------------------------------------------------------------- organ: tube (stems, petioles)
+  function makeTube(G, C, R, layer, opts = {}) {
+    const n = C.length;
+    const Ts = [];
+    for (let k = 0; k < n; k++) Ts.push(norm(sub(C[Math.min(n - 1, k + 1)], C[Math.max(0, k - 1)])));
+    const Ns = [perp(Ts[0])];
+    for (let k = 1; k < n; k++) {
+      const prev = Ns[k - 1];
+      Ns.push(norm(sub(prev, mul(Ts[k], dot(prev, Ts[k])))));
+    }
+    const Bs = Ts.map((t, k) => cross(t, Ns[k]));
+    const frameAt = (s) => {
+      const fi = clamp(s, 0, 1) * (n - 1);
+      const i0 = Math.min(n - 2, Math.floor(fi));
+      const f = fi - i0;
+      return {
+        p: lerpV(C[i0], C[i0 + 1], f),
+        T: norm(lerpV(Ts[i0], Ts[i0 + 1], f)),
+        N: lerpV(Ns[i0], Ns[i0 + 1], f),
+        B: lerpV(Bs[i0], Bs[i0 + 1], f),
+        r: lerp(R[i0], R[i0 + 1], f),
+      };
+    };
+    const fn = (s, t) => {
+      const F = frameAt(s);
+      const th = t * TAU;
+      return add(F.p, mul(add(mul(F.N, Math.cos(th)), mul(F.B, Math.sin(th))), F.r));
+    };
+    const rows = Math.min(n, opts.rows || n);
+    const id = addSurface(G, fn, rows, opts.cols || 13, layer, { periodic: true });
+    if (opts.cutEnd) {
+      const ring = [];
+      for (let k = 0; k <= 24; k++) ring.push(fn(0, k / 24));
+      addStroke(G, ring, layer, id);
+    }
+    return { id, frameAt, fn };
+  }
+
+  // a centerline whose tangent bends from d0 toward `toward` by angleFn(t)
+  function bentLine(p0, d0, toward, angleFn, len, N, wob) {
+    const k = norm(cross(d0, toward));
+    const pts = [p0];
+    let p = p0;
+    for (let i = 0; i < N; i++) {
+      const t = (i + 0.5) / N;
+      let d = rotAxis(d0, k, angleFn(t));
+      if (wob) d = rotAxis(d, norm(d0), wob(t));
+      p = madd(p, d, len / N);
+      pts.push(p);
+    }
+    return pts;
+  }
+
+  // ---------------------------------------------------------------- flower parts
+  function petalOpen(pp, bloom) {
+    return smooth(0, 1, (bloom - pp.delay * 0.45) / 0.55);
+  }
+
+  function buildPetal(G, pp, open, T, ven, vd, rng, noise, layers, occ, cy, headOpen) {
+    // where it attaches moves outward as the receptacle grows (a composite head grows with its disc)
+    const rNow = pp.r * lerp(pp.rC ?? 0.6, 1, headOpen ?? open);
+    const og = smooth(0, 1, open);
+    // growth: petals elongate first and widen later; a young petal is narrower and more pointed;
+    // inner petals form later, so in the bud they are younger and smaller and catch up as it opens
+    const gl = Math.pow(og, 0.8);
+    const gw = Math.pow(open, 1.35);
+    const youth = (pp.delay ?? 0) * (1 - og);
+    const Lnow = pp.L * lerp(pp.lenC ?? 0.55, 1, gl) * (1 - 0.6 * youth);
+    const Wnow = pp.W * lerp(pp.widC ?? 0.4, 1, gw) * (1 - 0.45 * youth);
+    // closed bud: the petal leans out a little and arches inward so its tip comes over the centre
+    // (solved from where it attaches, its length and its lean); opening relaxes that arch
+    const budTilt = pp.tiltC + 10 * DEG;
+    const tipX = (th) => (Math.abs(th) < 1e-4 ? rNow + Lnow * Math.sin(budTilt) : rNow + (Lnow / th) * (Math.cos(budTilt - th) - Math.cos(budTilt)));
+    const target = rNow * 0.12 + (1 - (pp.delay ?? 0)) * Lnow * 0.16;
+    let lo = 0;
+    let hi = 3;
+    if (tipX(hi) > target) lo = hi;
+    for (let it = 0; it < 30 && hi > lo; it++) {
+      const m = (lo + hi) / 2;
+      if (tipX(m) > target) lo = m;
+      else hi = m;
+    }
+    // a petal too short to reach over the centre just arches as far as it naturally can — it never
+    // rolls up past a gentle hook
+    lo = Math.min(lo, budTilt + 75 * DEG);
+    if (pp.noArch) lo = 0; // bracts that cup the head from below rather than closing over it
+    const inc = lerp(Math.max(pp.incC, lo), pp.incO, og);
+    const tip = (pp.tipO || 0) * open;
+    const sh = makeLayer({
+      T,
+      cy,
+      phi: pp.phi,
+      r: rNow,
+      y0: pp.y * (rNow / Math.max(pp.r, 1e-6)), // the attachment moves with the growing receptacle
+      L: Lnow,
+      W: Wnow,
+      tilt: lerp(budTilt, pp.tiltO, og),
+      // a young petal is narrower and more pointed: a broad or notched tip fills out as it grows
+      prof: { ...pp.prof, eT: lerp(Math.max(pp.prof.eT, 1), pp.prof.eT, gw), b: pp.prof.b * lerp(0.7, 1, gw), tw: (pp.prof.tw || 0) * gw },
+      notch: (pp.notch || 0) * gw,
+      lobes: pp.lobes,
+      skew: (pp.skew || 0) * gw,
+      roll: pp.roll || 0,
+      curl: pp.curl || 0,
+      curv: (v) => inc + tip * 4.4 * smooth(0.55, 1, v),
+      // a bud may be wound tighter than the open petal is twisted (frangipani's spindle buds)
+      twist: lerp(pp.twistC ?? pp.twist * 0.3, pp.twist, open),
+      cup: lerp(pp.cupC, pp.cupO, open),
+      fold: pp.fold || 0,
+      ruffle: pp.ruffle ? { ...pp.ruffle, a: pp.ruffle.a * open } : null,
+    });
+
+    let veins = [];
+    if (ven) {
+      const vseed = rng.i(0, 1e9);
+      let mature = null;
+      if (ven.kind === "pinnate") {
+        veins = veinsPinnate(sh, makeRng(vseed), Math.round(lerp(2, 6, vd)), true, false, sh.w);
+        mature = veins;
+      } else {
+        // laid down for the mature petal at a fixed physical spacing (Veins slider); finer orders
+        // appear as this petal grows, so density follows its growth stage
+        // up to 1 the slider spans sparse → fine; beyond it the network keeps getting finer
+        const spacing = vd <= 1 ? lerp(8, 1.7, vd) : 1.7 * Math.pow(0.45, vd - 1);
+        const nTerm = clamp(Math.round((2 * pp.W) / spacing), 2, 96);
+        const cfg = ven.kind === "parallel" ? { primaries: nTerm, nTerm, conv: ven.conv } : { primaries: ven.primaries, nTerm, conv: ven.conv, midrib: ven.midrib };
+        veins = veinsTree(sh, makeRng(vseed), noise, { ...cfg, grow: ven.kind === "parallel" ? 1 : open });
+        mature = ven.kind === "parallel" || open >= 1 ? veins : veinsTree(sh, makeRng(vseed), noise, { ...cfg, grow: 1 });
+      }
+      // grooves come from the mature network and deepen smoothly, so the surface never jumps when a
+      // new vein order appears (only the drawn lines do)
+      const depth = (ven.relief ?? 0.035) * lerp(0.4, 1, open);
+      if (depth > 0) sh.relief = buildRelief(sh, mature, depth, 1);
+    }
+    const rows = pp.ruffle ? 44 : 34;
+    const cols = 19;
+    // (a contorted corolla is not stacked: its petals' rolled edges are designed to pass over and under
+    // one another all the way round, which no inner-to-outer order can give)
+    if (occ && !pp.noLayer) layOnto(sh, occ, rows, cols, 0.7 * clamp(Wnow / 15, 0.25, 1)); // small young petals are thinner
+    const id = sheetSurface(G, sh, layers[0], rows, cols);
+    const pedge = edgeFn(sh, pp.serr || 0, pp.teeth || 0);
+    sheetOutline(G, sh, layers[0], id, pedge);
+    drawVeins(G, sh, veins, layers[1], id, pedge);
+    if (ven && ven.spots && open > 0.3) {
+      const n = Math.round(lerp(8, 22, vd));
+      for (let i = 0; i < n; i++) {
+        const v = rng.f(0.12, 0.5);
+        const a = rng.j(0.55) * sh.w(v);
+        const rr = rng.f(0.02, 0.045);
+        const pts = [];
+        for (let k = 0; k <= 8; k++) {
+          const ph = (k / 8) * TAU;
+          pts.push(sh.P(a + Math.cos(ph) * rr, v + (Math.sin(ph) * rr * sh.W) / sh.L));
+        }
+        addStroke(G, pts, layers[1], id);
+      }
+    }
+    if (occ) registerLayer(sh, occ);
+  }
+
+  function capsule(G, T, c, axis, len, rad, layer, club = 0) {
+    const n = 7;
+    const C = [];
+    const R = [];
+    for (let k = 0; k < n; k++) {
+      const u = k / (n - 1);
+      C.push(Tp(T, madd(c, axis, (u - 0.5) * len)));
+      const sh = Math.sin(Math.PI * (0.06 + 0.88 * u));
+      R.push(rad * T.s * Math.max(0.05, club ? Math.pow(sh, 0.6) * lerp(0.6, 1, u) : sh));
+    }
+    makeTube(G, C, R, layer, { cols: 9 });
+  }
+
+  function buildStamens(G, T, st, open) {
+    const up = V(0, 1, 0);
+    for (let i = 0; i < st.n; i++) {
+      const phi = st.n <= 8 ? (i / st.n) * TAU + st.rot : i * GOLD;
+      // stamens grow with the flower: ring and filaments start small inside the cup
+      const g = lerp(0.45, 1, open);
+      const rr = (st.n <= 8 ? st.r : st.r * lerp(0.75, 1.1, (i * 0.618) % 1)) * g;
+      const radial = V(Math.cos(phi), 0, Math.sin(phi));
+      const len = st.len * (st.n <= 8 ? 1 : lerp(0.75, 1.1, ((i * 0.37) % 1))) * g;
+      const spread = lerp(st.spread * 0.3, st.spread, open);
+      const b = add(mul(radial, rr), mul(up, st.y));
+      const p1 = add(b, mul(up, len * 0.55));
+      const p2 = add(b, mul(add(mul(up, Math.cos(spread)), mul(radial, Math.sin(spread))), len));
+      const pts = [];
+      for (let k = 0; k <= 10; k++) {
+        const t = k / 10;
+        const a = lerpV(b, p1, t);
+        const c = lerpV(p1, p2, t);
+        pts.push(lerpV(a, c, t));
+      }
+      addStroke(G, pts.map((p) => Tp(T, p)), "centre");
+      const tan = norm(sub(p2, p1));
+      const side = norm(cross(tan, radial));
+      if (st.anther === "blob") capsule(G, T, p2, tan, st.al, st.al * 0.5, "centre");
+      else if (st.anther === "versatile") capsule(G, T, madd(p2, tan, st.al * 0.08), norm(add(side, mul(tan, 0.25))), st.al, st.al * 0.16, "centre");
+      else capsule(G, T, madd(p2, tan, st.al * 0.4), tan, st.al, st.al * 0.15, "centre");
+    }
+  }
+
+  function buildPistil(G, T, pi, open) {
+    const top = V(pi.bend * open, pi.len, 0);
+    const pts = [];
+    for (let k = 0; k <= 12; k++) {
+      const t = k / 12;
+      pts.push(V(top.x * t * t, top.y * t + pi.y, 0));
+    }
+    addStroke(G, pts.map((p) => Tp(T, p)), "centre");
+    const tipP = pts[pts.length - 1];
+    const tan = norm(sub(tipP, pts[pts.length - 3]));
+    capsule(G, T, madd(tipP, tan, pi.lobe * 0.5), tan, pi.lobe * 2, pi.lobe * 0.7, "centre", 1);
+  }
+
+  function buildDisc(G, T, c, open) {
+    const R = c.R;
+    const h = c.h * lerp(1.4, 1, open);
+    const y0 = c.y || 0;
+    const domeY = (x, z) => y0 + h * (1 - (x * x + z * z) / (R * R));
+    const id = addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        const x = Math.cos(th) * s * R;
+        const z = Math.sin(th) * s * R;
+        return Tp(T, V(x, domeY(x, z), z));
+      },
+      10,
+      37,
+      "centre",
+      { periodic: true }
+    );
+    const N = c.nF;
+    const cr0 = (R / Math.sqrt(N)) * 0.5;
+    for (let i = 0; i < N; i++) {
+      const rr = Math.sqrt((i + 0.5) / N);
+      const th = i * GOLD;
+      const cx = Math.cos(th) * rr * R;
+      const cz = Math.sin(th) * rr * R;
+      const openF = smooth(1 - open * 1.1, 1.05 - open, rr);
+      const pts = [];
+      if (openF > 0.5) {
+        for (let k = 0; k <= 10; k++) {
+          const ph = (k / 10) * TAU;
+          const r = cr0 * (k % 2 === 0 ? 1.15 : 0.5);
+          const x = cx + Math.cos(ph) * r;
+          const z = cz + Math.sin(ph) * r;
+          pts.push(Tp(T, V(x, domeY(x, z) + 0.2, z)));
+        }
+      } else {
+        const r = cr0 * lerp(0.45, 0.85, rr);
+        for (let k = 0; k <= 8; k++) {
+          const ph = (k / 8) * TAU;
+          const x = cx + Math.cos(ph) * r;
+          const z = cz + Math.sin(ph) * r;
+          pts.push(Tp(T, V(x, domeY(x, z) + 0.2, z)));
+        }
+      }
+      addStroke(G, pts, "centre", id);
+    }
+    // the back of the head: a shallow bowl from the rim down to the neck, which the bracts lie on
+    const depth = c.back ?? 0.35 * R;
+    addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        const r = lerp(R, 0.22 * R, s);
+        return Tp(T, V(Math.cos(th) * r, y0 - depth * (1 - (1 - s) * (1 - s)), Math.sin(th) * r));
+      },
+      8,
+      37,
+      "centre",
+      { periodic: true }
+    );
+    // it lies behind and below everything else, and only bracts rest on it: not a layer to grow over
+    G.surfaces[G.surfaces.length - 1].noOcc = true;
+  }
+
+  // a daffodil's trumpet: a flared cup of revolution with a frilled rim, ribbed lengthwise
+  function buildCorona(G, T, c, open) {
+    const H = c.H * lerp(c.hC ?? 0.55, 1, open);
+    const rad = (s, th) => {
+      const r = lerp(c.r0, c.R, Math.pow(s, c.flare || 1.6));
+      return r * (1 + (c.frill || 0) * smooth(0.82, 1, s) * Math.sin((c.lobes || 6) * th + 0.4));
+    };
+    const pt = (s, th) => {
+      const r = rad(s, th);
+      return Tp(T, V(Math.cos(th) * r, (c.y || 0) + H * s, Math.sin(th) * r));
+    };
+    const id = addSurface(G, (s, t) => pt(s, t * TAU), 14, 73, "centre", { periodic: true });
+    const rim = [];
+    for (let k = 0; k <= 144; k++) rim.push(pt(1, (k / 144) * TAU));
+    addStroke(G, rim, "centre", id);
+    // ribs run from the ring where the trumpet springs to its rim: no loose ends
+    const ring = [];
+    for (let k = 0; k <= 48; k++) ring.push(pt(0, (k / 48) * TAU));
+    addStroke(G, ring, "centre", id);
+    const nr = c.ribs || 12;
+    for (let i = 0; i < nr; i++) {
+      const th = (i / nr) * TAU + 0.13;
+      const rib = [];
+      for (let k = 0; k <= 16; k++) rib.push(pt(k / 16, th));
+      addStroke(G, rib, "vein", id);
+    }
+  }
+
+  function buildPod(G, T, c, open) {
+    const { Rt, yt, rb } = c;
+    const sideId = addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        const r = lerp(rb, Rt, Math.pow(s, 0.75));
+        return Tp(T, V(Math.cos(th) * r, lerp(0, yt, s), Math.sin(th) * r));
+      },
+      10,
+      33,
+      "centre",
+      { periodic: true }
+    );
+    const topY = (rr) => yt + Rt * 0.06 * (1 - rr * rr);
+    const topId = addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        return Tp(T, V(Math.cos(th) * s * Rt, topY(s), Math.sin(th) * s * Rt));
+      },
+      6,
+      33,
+      "centre",
+      { periodic: true, contour: false }
+    );
+    const rim = [];
+    for (let k = 0; k <= 48; k++) {
+      const th = (k / 48) * TAU;
+      rim.push(Tp(T, V(Math.cos(th) * Rt, topY(1), Math.sin(th) * Rt)));
+    }
+    addStroke(G, rim, "centre", sideId);
+    for (const hole of c.holes) {
+      for (const k of [1, 0.55 * open]) {
+        if (k < 0.1) continue;
+        const pts = [];
+        for (let q = 0; q <= 10; q++) {
+          const ph = (q / 10) * TAU;
+          const x = hole.x + Math.cos(ph) * hole.r * k;
+          const z = hole.z + Math.sin(ph) * hole.r * k;
+          pts.push(Tp(T, V(x, topY(Math.hypot(x, z) / Rt) + 0.2, z)));
+        }
+        addStroke(G, pts, "centre", topId);
+      }
+    }
+  }
+
+  function buildCapsule(G, T, c, open) {
+    const { R, H } = c;
+    const rOf = (s) => R * Math.sin(Math.PI * (0.18 + 0.62 * s));
+    addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        const r = rOf(s);
+        return Tp(T, V(Math.cos(th) * r, s * H, Math.sin(th) * r));
+      },
+      12,
+      33,
+      "centre",
+      { periodic: true }
+    );
+    const Rd = R * 0.78;
+    const discY = (rr) => H + R * 0.16 * (1 - rr * rr);
+    const discId = addSurface(
+      G,
+      (s, t) => {
+        const th = t * TAU;
+        return Tp(T, V(Math.cos(th) * s * Rd, discY(s), Math.sin(th) * s * Rd));
+      },
+      6,
+      33,
+      "centre",
+      { periodic: true }
+    );
+    const rim = [];
+    for (let k = 0; k <= 72; k++) {
+      const th = (k / 72) * TAU;
+      const rr = 1 + 0.08 * Math.cos(c.rays * th);
+      rim.push(Tp(T, V(Math.cos(th) * Rd * rr, discY(1) - 0.5, Math.sin(th) * Rd * rr)));
+    }
+    addStroke(G, rim, "centre", discId);
+    for (let i = 0; i < c.rays; i++) {
+      const th = (i / c.rays) * TAU;
+      const pts = [];
+      for (let k = 0; k <= 8; k++) {
+        const s = 0.08 + (k / 8) * 0.95;
+        pts.push(Tp(T, V(Math.cos(th) * s * Rd, discY(s) + 0.3, Math.sin(th) * s * Rd)));
+      }
+      addStroke(G, pts, "centre", discId);
+    }
+  }
+
+  // magnolia: an elongated cone of spirally packed carpels, each with a small curled stigma
+  function buildCone(G, T, c, open) {
+    const { R, H } = c;
+    const rOf = (s) => R * Math.pow(Math.max(0, 1 - s), 0.55) * (0.75 + 0.25 * Math.sin(Math.PI * Math.min(1, s * 1.6)));
+    const P = (s, th) => Tp(T, V(Math.cos(th) * rOf(s), (c.y || 0) + H * s, Math.sin(th) * rOf(s)));
+    const id = addSurface(G, (s, t) => P(s, t * TAU), 14, 25, "centre", { periodic: true });
+    const n = c.n;
+    for (let i = 0; i < n; i++) {
+      const s0 = 0.04 + ((i + 0.5) / n) * 0.86;
+      const th = i * GOLD;
+      const r = rOf(s0);
+      const ds = 0.35 / Math.sqrt(n);
+      const dth = (0.55 * R) / Math.max(r, R * 0.2) / Math.sqrt(n) * 3;
+      const loop = [];
+      for (let k = 0; k <= 10; k++) {
+        const ph = (k / 10) * TAU;
+        loop.push(P(clamp(s0 + Math.sin(ph) * ds, 0, 0.98), th + Math.cos(ph) * dth));
+      }
+      addStroke(G, loop, "centre", id);
+      if (open > 0.3) {
+        const base = P(s0 + ds, th);
+        const out = Tp(T, V(Math.cos(th) * (r + R * 0.35), (c.y || 0) + H * (s0 + ds) + R * 0.25, Math.sin(th) * (r + R * 0.35)));
+        const tip = Tp(T, V(Math.cos(th + 0.25) * (r + R * 0.3), (c.y || 0) + H * (s0 + ds) + R * 0.4, Math.sin(th + 0.25) * (r + R * 0.3)));
+        addStroke(G, [base, out, tip], "centre", id);
+      }
+    }
+  }
+
+  // hibiscus: a long staminal column carrying anthers on its upper half, five stigma pads at the top
+  function buildColumn(G, T, c, open) {
+    const len = c.len * lerp(0.6, 1, open);
+    const C = bentLine(V(0, 0, 0), V(0, 1, 0), V(1, 0, 0), (t) => c.bend * t * t, len, 20).map((p) => Tp(T, p));
+    const tube = makeTube(G, C, C.map((_, k) => T.s * c.r * lerp(1.3, 0.8, k / (C.length - 1))), "centre", { cols: 9 });
+    if (open < 0.25) return;
+    for (let i = 0; i < c.n; i++) {
+      const F = tube.frameAt(lerp(0.5, 0.94, (i + 0.5) / c.n));
+      const th = i * GOLD;
+      const o = add(mul(F.N, Math.cos(th)), mul(F.B, Math.sin(th)));
+      const b = madd(F.p, o, F.r);
+      const e = madd(madd(b, o, c.fl * T.s), F.T, c.fl * 0.5 * T.s);
+      addStroke(G, [b, lerpV(b, e, 0.5), e], "centre");
+      const loop = [];
+      for (let k = 0; k <= 8; k++) {
+        const ph = (k / 8) * TAU;
+        loop.push(add(e, add(mul(o, Math.cos(ph) * c.al * 0.5 * T.s), mul(F.T, Math.sin(ph) * c.al * 0.5 * T.s))));
+      }
+      addStroke(G, loop, "centre");
+    }
+    const F = tube.frameAt(1);
+    for (let k = 0; k < 5; k++) {
+      const th = (k / 5) * TAU;
+      const o = add(mul(F.N, Math.cos(th)), mul(F.B, Math.sin(th)));
+      const e = madd(madd(F.p, o, c.lobe * 1.6 * T.s), F.T, c.lobe * 1.2 * T.s);
+      addStroke(G, [F.p, lerpV(F.p, e, 0.5), e], "centre");
+      const loop = [];
+      for (let q = 0; q <= 10; q++) {
+        const ph = (q / 10) * TAU;
+        loop.push(add(e, add(mul(o, Math.cos(ph) * c.lobe * 0.7 * T.s), mul(F.T, Math.sin(ph) * c.lobe * 0.7 * T.s))));
+      }
+      addStroke(G, loop, "centre");
+    }
+  }
+
+  function buildHead(G, spec, T, bloom, vd, noise, salt) {
+    const layersP = ["petal", "vein"];
+    const layersS = ["leaf", "leafvein"];
+    const reach = Math.max(...spec.petals.map((pp) => pp.r + pp.L), ...(spec.sepals || []).map((pp) => pp.r + pp.L));
+    const cy = -0.04 * reach;
+    const occ = makeShellOcc(reach * 1.7 + 10);
+    const open = smooth(0.25, 1, bloom);
+    const c = spec.centre;
+    if (c) {
+      const before = G.surfaces.length;
+      // a composite head is nearly full size before its florets open; other centres swell as they ripen
+      const Tc = { ...T, s: T.s * lerp(c.grow ?? (c.kind === "disc" ? 0.8 : 0.35), 1, open) };
+      if (c.kind === "disc") buildDisc(G, Tc, c, open);
+      if (c.kind === "pod") buildPod(G, Tc, c, open);
+      if (c.kind === "capsule") buildCapsule(G, Tc, c, open);
+      if (c.kind === "cone") buildCone(G, Tc, c, open);
+      if (c.kind === "column") buildColumn(G, Tc, c, open);
+      if (c.kind === "corona") buildCorona(G, Tc, c, open);
+      for (const S of G.surfaces.slice(before)) if (!S.noOcc) registerPoints(occ, T, cy, S.P);
+    }
+    const headOpen = c && c.kind === "disc" ? open : undefined;
+    const order = spec.petals.map((pp, i) => i).sort((i, j) => (spec.petals[i].ord ?? i) - (spec.petals[j].ord ?? j));
+    for (const i of order) {
+      const pp = spec.petals[i];
+      const rng = makeRng(hash(spec.seed, 1000 + i + salt * 977));
+      buildPetal(G, pp, petalOpen(pp, bloom), T, spec.ven, vd, rng, noise, layersP, occ, cy, headOpen);
+    }
+    (spec.sepals || []).forEach((pp, i) => {
+      const rng = makeRng(hash(spec.seed, 3000 + i + salt * 977));
+      buildPetal(G, pp, smooth(0, 0.6, bloom), T, { kind: "tree", primaries: 1, nTerm: 1, conv: 0.9, relief: 0.05 }, vd, rng, noise, layersS, occ, cy, headOpen);
+    });
+    if (spec.stamens && bloom > 0.2) buildStamens(G, T, spec.stamens, open);
+    if (spec.pistil && bloom > 0.2) buildPistil(G, T, spec.pistil, open);
+  }
+
+  // ---------------------------------------------------------------- leaves
+  function buildLeaf(G, base, dir, ref, lf, vd, rng, noise) {
+    let origin = base;
+    let d = dir;
+    if (lf.petiole > 0) {
+      const toward = norm(sub(mul(ref, -1), mul(dir, dot(mul(ref, -1), dir))));
+      const C = bentLine(base, dir, toward, (t) => 0.35 * t, lf.petiole, 10);
+      const R = C.map((_, k) => lerp(lf.petR || 1.3, (lf.petR || 1.3) * 0.75, k / (C.length - 1)));
+      makeTube(G, C, R, "stem", { cols: 9 });
+      origin = C[C.length - 1];
+      d = norm(sub(C[C.length - 1], C[C.length - 2]));
+    }
+    const lat = norm(cross(ref, d));
+    const sh = makeSheet({
+      origin,
+      dir: d,
+      lat,
+      ref,
+      L: lf.L,
+      W: lf.W,
+      prof: lf.prof,
+      curv: (v) => -lf.droop * (0.35 + v * 1.3),
+      twist: lf.twist,
+      cup: lf.cup || 0,
+      fold: lf.fold || 0,
+      ruffle: lf.ruffle || null,
+    });
+    const edge = edgeFn(sh, lf.serr || 0, lf.teeth || 0);
+    const veins =
+      lf.ven === "parallel"
+        ? veinsParallel(sh, Math.round(lerp(4, 15, vd)) | 1)
+        : veinsPinnate(sh, rng, Math.round(lerp(3, 10, vd)), lf.loops, vd > 0.55, edge);
+    sh.relief = buildRelief(sh, veins, lf.ven === "parallel" ? 0.025 : 0.05, 1);
+    const id = sheetSurface(G, sh, "leaf", 36, 19);
+    sheetOutline(G, sh, "leaf", id, edge);
+    drawVeins(G, sh, veins, "leafvein", id, edge);
+    return sh;
+  }
+
+  function buildCompound(G, base, dir, ref, cf, vd, rng, noise) {
+    const toward = norm(sub(mul(ref, -1), mul(dir, dot(mul(ref, -1), dir))));
+    const C = bentLine(base, dir, toward, (t) => cf.droop * t, cf.rachis, 16);
+    const tube = makeTube(G, C, C.map((_, k) => lerp(1.1, 0.6, k / (C.length - 1))), "stem", { cols: 9 });
+    const pairs = cf.pairs;
+    // leaflets on one side lie side by side along the rachis: no wider than their spacing allows
+    const gap = pairs > 1 ? (cf.rachis * (0.82 - 0.35)) / (pairs - 1) : cf.rachis;
+    const fw = Math.min(1, (0.45 * gap) / cf.leaflet.W);
+    for (let p = 0; p < pairs; p++) {
+      const s = lerp(0.35, 0.82, pairs === 1 ? 0.5 : p / (pairs - 1));
+      const F = tube.frameAt(s);
+      const side0 = norm(cross(F.T, ref));
+      for (const side of [-1, 1]) {
+        const ldir = norm(add(mul(F.T, 0.45), mul(side0, side * 0.9)));
+        buildLeaf(G, F.p, ldir, ref, { ...cf.leaflet, L: cf.leaflet.L * lerp(0.75, 1, s), W: cf.leaflet.W * fw * lerp(0.75, 1, s), twist: rng.j(0.3) }, vd, rng, noise);
+      }
+    }
+    const F = tube.frameAt(1);
+    buildLeaf(G, F.p, F.T, ref, { ...cf.leaflet, L: cf.leaflet.L * 1.1, W: cf.leaflet.W * 1.1 }, vd, rng, noise);
+  }
+
+  // round leaf on a central stalk (lotus) or floating with a notch to the stalk (water lily pad)
+  function buildPeltate(G, pl, vd, rng) {
+    let c;
+    let N;
+    if (pl.floating) {
+      c = pl.base;
+      N = norm(V(rng.j(0.04), 1, rng.j(0.04)));
+    } else {
+      const C = bentLine(pl.base, V(0, 1, 0), norm(V(pl.lean.x, 0, pl.lean.z)), (t) => 0.25 * t, pl.h, 24);
+      makeTube(G, C, C.map((_, k) => lerp(pl.r0, pl.r0 * 0.75, k / (C.length - 1))), "stem", { cutEnd: false });
+      c = C[C.length - 1];
+      N = norm(rotAxis(V(0, 1, 0), norm(V(pl.lean.z, 0, -pl.lean.x)), pl.tilt));
+    }
+    const U = norm(rotAxis(perp(N), N, pl.ph || 0));
+    const W2 = cross(N, U);
+    const R = pl.R;
+    const gap = pl.notch || 0;
+    const th0 = gap;
+    const th1 = TAU - gap;
+    const pt = (r, th) => {
+      const h = R * (pl.bowl * r * r + pl.wave * r * r * r * Math.sin(pl.waves * th + (pl.ph || 0))) - R * 0.02 * Math.exp(-r * 12);
+      return add(add(c, mul(add(mul(U, Math.cos(th)), mul(W2, Math.sin(th))), r * R)), mul(N, h));
+    };
+    const id = gap
+      ? addSurface(G, (s, t) => pt(s, lerp(th0, th1, t)), 14, 49, "leaf")
+      : addSurface(G, (s, t) => pt(s, t * TAU), 14, 49, "leaf", { periodic: true });
+    const rim = [];
+    if (gap) rim.push(pt(0.02, th0));
+    for (let k = 0; k <= 120; k++) rim.push(pt(1, lerp(th0, th1, k / 120)));
+    if (gap) for (let k = 0; k <= 24; k++) rim.push(pt(0.02, lerp(th1, th0, k / 24)));
+    addStroke(G, rim, "leaf", id);
+    const ring = [];
+    for (let k = 0; k <= 16; k++) ring.push(pt(0.04, (k / 16) * TAU));
+    if (!gap) addStroke(G, ring, "leafvein", id);
+    const nv = Math.round(lerp(9, 22, vd));
+    for (let i = 0; i < nv; i++) {
+      const th = gap ? lerp(th0 + 0.15, th1 - 0.15, i / (nv - 1)) : (i / nv) * TAU + rng.j(0.08);
+      const fork = rng.f(0.45, 0.7);
+      const main = [];
+      for (let k = 0; k <= 16; k++) main.push(pt(lerp(gap ? 0.02 : 0.04, fork, k / 16), th));
+      addStroke(G, main, "leafvein", id);
+      const dth = ((th1 - th0) / nv) * 0.45;
+      for (const sd of [-1, 1]) {
+        const br = [];
+        for (let k = 0; k <= 10; k++) {
+          const t = k / 10;
+          br.push(pt(lerp(fork, 1, t), th + sd * dth * Math.sqrt(t)));
+        }
+        addStroke(G, br, "leafvein", id);
+        const thEnd = th + sd * dth * (Math.sqrt(0.55) + 0.5);
+        if (vd > 0.6 && (!gap || (thEnd > th0 + 0.02 && thEnd < th1 - 0.02))) {
+          const f2 = lerp(fork, 1, 0.55);
+          const br2 = [];
+          for (let k = 0; k <= 6; k++) {
+            const t = k / 6;
+            br2.push(pt(lerp(f2, 1, t), th + sd * dth * (Math.sqrt(0.55) + t * 0.5)));
+          }
+          addStroke(G, br2, "leafvein", id);
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- species archetypes
+  function petalBase(o) {
+    return Object.assign({ rC: 0.6, lenC: 0.7, widC: 0.6, twist: 0, ruffle: null, tipO: 0, delay: 0 }, o);
+  }
+
+  const GEN = {
+    daisy(rng) {
+      const N = rng.pick([13, 21, 21, 34, rng.i(16, 28)]);
+      const L0 = rng.f(70, 96);
+      const W0 = L0 * rng.f(0.085, 0.12);
+      const R = L0 * rng.f(0.24, 0.31);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const ring = i % 2;
+        petals.push(
+          petalBase({
+            ord: ring ? 0 : 1,
+            phi: (i / N) * TAU + rng.j(0.05),
+            r: R * 0.9,
+            y: ring ? 1.5 : 0,
+            L: L0 * rng.f(0.9, 1.07),
+            W: W0 * rng.f(0.85, 1.1),
+            prof: { p: rng.f(0.5, 0.62), eB: 0.9, eT: rng.f(0.25, 0.42), b: 0.4 },
+            tiltC: 12 * DEG,
+            tiltO: (rng.f(80, 95) - ring * 7) * DEG,
+            incC: 0.4,
+            incO: rng.f(-0.3, 0.15),
+            tipO: rng.f(-0.25, 0.15),
+            cupC: 0.4,
+            cupO: rng.f(0.05, 0.22),
+            twist: rng.j(0.35),
+            delay: rng.f(0, 0.3),
+            lenC: 0.45,
+            widC: 0.6,
+            rC: 0.8,
+          })
+        );
+      }
+      const sepals = [];
+      const nb = rng.i(13, 21);
+      for (let row = 0; row < 2; row++) {
+        for (let i = 0; i < nb; i++) {
+          sepals.push(
+            petalBase({
+              phi: (i / nb) * TAU + (row * Math.PI) / nb,
+              r: R * 0.75,
+              y: -2 - row * 2.5,
+              L: R * rng.f(0.6, 0.85),
+              W: R * 0.1,
+              prof: { p: 0.35, eB: 0.8, eT: 1.1, b: 0.5 },
+              tiltC: 40 * DEG,
+              tiltO: (100 + row * 12) * DEG,
+              incC: 0,
+              incO: 0.1,
+              cupC: 0.2,
+              cupO: 0.2,
+              rC: 1,
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(3.8, 5.0);
+      return {
+        petals,
+        sepals,
+        centre: { kind: "disc", R, h: R * rng.f(0.25, 0.5), nF: Math.round(clamp(R * R * 0.45, 140, 380)) },
+        ven: { kind: "parallel", conv: 0.6, relief: 0.04 },
+        budShell: { inner: 0.85, h: 0.9, r: 0.5, theta: 0.32 },
+        stem: { H, r0: 2.3, lean: rng.f(0, 0.12), nod: rng.f(30, 48) * DEG, wiggle: 0.05 },
+        leaves: Array.from({ length: 3 }, (_, k) => ({
+          t: lerp(0.12, 0.5, k / 2) + rng.j(0.04),
+          phi: k * GOLD,
+          e: rng.f(35, 50) * DEG,
+          L: L0 * rng.f(0.55, 0.85) * (1 - k * 0.15),
+          W: L0 * rng.f(0.07, 0.1),
+          prof: { p: 0.62, eB: 1, eT: 1.1, b: 0.03 },
+          droop: rng.f(0.3, 0.7),
+          fold: 0.3,
+          twist: rng.j(0.5),
+          serr: 0.12,
+          teeth: 4,
+          ven: "pinnate",
+          loops: true,
+          petiole: 0,
+        })),
+        basal: Array.from({ length: rng.i(3, 6) }, (_, k) => ({
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(15, 35) * DEG,
+          L: L0 * rng.f(0.9, 1.3),
+          W: L0 * rng.f(0.17, 0.24),
+          prof: { p: 0.75, eB: 1.4, eT: 0.6, b: 0.03 },
+          droop: rng.f(0.5, 1.0),
+          fold: 0.25,
+          twist: rng.j(0.4),
+          serr: 0.2,
+          teeth: 6,
+          ven: "pinnate",
+          loops: true,
+          petiole: 0,
+        })),
+        headPitch: 32,
+      };
+    },
+
+    lotus(rng) {
+      const N = rng.i(14, 22);
+      const Lo = rng.f(92, 118);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const L = Lo * lerp(0.62, 1, Math.pow(t, 0.8)) * rng.f(0.95, 1.05);
+        petals.push(
+          petalBase({
+            ord: t,
+            phi: i * GOLD,
+            r: lerp(Lo * 0.13, Lo * 0.2, t),
+            y: lerp(6, 0, t),
+            L,
+            W: L * rng.f(0.3, 0.37),
+            prof: { p: rng.f(0.38, 0.46), eB: 0.75, eT: rng.f(0.9, 1.2), b: 0.18 },
+            tiltC: lerp(4, 14, t) * DEG,
+            tiltO: (lerp(6, 46, t) + rng.j(4)) * DEG, // the layering lifts every petal a little more
+            incC: 0.6,
+            incO: lerp(0.7, 0.12, t),
+            tipO: rng.f(0.1, 0.35),
+            cupC: 1.1,
+            cupO: lerp(0.9, 0.35, t),
+            twist: rng.j(0.12),
+            delay: 1 - t,
+            lenC: 0.72,
+            widC: 0.55,
+            rC: 0.5,
+          })
+        );
+      }
+      const Rt = Lo * 0.2;
+      const holes = [{ x: 0, z: 0, r: Rt * 0.11 }];
+      const nh = rng.i(6, 8);
+      for (let k = 0; k < nh; k++) holes.push({ x: Math.cos((k / nh) * TAU) * Rt * 0.45, z: Math.sin((k / nh) * TAU) * Rt * 0.45, r: Rt * 0.1 });
+      const nh2 = rng.i(11, 14);
+      for (let k = 0; k < nh2; k++) {
+        const a = (k / nh2) * TAU + 0.2;
+        holes.push({ x: Math.cos(a) * Rt * 0.78, z: Math.sin(a) * Rt * 0.78, r: Rt * 0.09 });
+      }
+      const H = Lo * rng.f(3.6, 4.4);
+      const peltate = [];
+      const np = rng.i(1, 2);
+      for (let k = 0; k < np; k++) {
+        const a = rng.f(0, TAU);
+        const dist = Lo * rng.f(0.9, 1.5);
+        peltate.push({
+          base: V(Math.cos(a) * dist * 0.3, 0, Math.sin(a) * dist * 0.3),
+          lean: V(Math.cos(a), 0, Math.sin(a)),
+          h: H * rng.f(0.45, 0.75),
+          r0: 2.8,
+          R: Lo * rng.f(0.95, 1.3),
+          tilt: rng.f(12, 30) * DEG,
+          bowl: rng.f(0.12, 0.22),
+          wave: rng.f(0.04, 0.08),
+          waves: rng.i(5, 8),
+          ph: rng.f(0, TAU),
+        });
+      }
+      return {
+        petals,
+        centre: { kind: "pod", Rt, yt: Lo * 0.17, rb: Rt * 0.45, holes },
+        stamens: { n: rng.i(50, 80), r: Rt * 0.6, y: 1, len: Lo * 0.22, spread: rng.f(25, 45) * DEG, anther: "linear", al: Lo * 0.08, rot: 0 },
+        ven: { kind: "tree", primaries: 3, conv: 0.85, relief: 0.045 },
+        budShell: { inner: 0.35, h: 1.0, r: 0.3, theta: 1.25 },
+        stem: { H, r0: 3.4, lean: 0.04, nod: rng.f(12, 28) * DEG, wiggle: 0.03 },
+        leaves: [],
+        basal: [],
+        peltate,
+        buds: rng.chance(0.55)
+          ? [{ ground: true, base: V(rng.j(20), 0, rng.j(20)), dir: norm(V(rng.j(0.4), 1, rng.j(0.4))), len: H * rng.f(0.6, 0.85), bend: 0.25, scale: 0.6, bloom: 0.04 }]
+          : [],
+        headPitch: 38,
+      };
+    },
+
+    tulip(rng) {
+      const L0 = rng.f(70, 90);
+      const Wf = rng.f(0.36, 0.46);
+      const eT = rng.f(0.45, 0.95);
+      const parrot = rng.chance(0.15);
+      const petals = [];
+      for (let w = 0; w < 2; w++) {
+        for (let k = 0; k < 3; k++) {
+          const L = L0 * (w ? 0.96 : 1) * rng.f(0.97, 1.03);
+          petals.push(
+            petalBase({
+              ord: 1 - w,
+              phi: (k / 3) * TAU + (w * TAU) / 6 + rng.j(0.05),
+              r: 6 - w * 2,
+              y: w * 1.5,
+              L,
+              W: L * Wf * (w ? 0.92 : 1),
+              prof: { p: rng.f(0.58, 0.68), eB: 0.65, eT, b: 0.32 },
+              tiltC: 3 * DEG,
+              tiltO: (rng.f(16, 30) - w * 6) * DEG,
+              incC: 0.45,
+              incO: rng.f(0.2, 0.55),
+              tipO: rng.f(-0.35, 0.15),
+              cupC: 1.25,
+              cupO: rng.f(0.9, 1.2),
+              twist: rng.j(0.1),
+              delay: w * 0.4,
+              lenC: 0.85,
+              widC: 0.8,
+              rC: 0.8,
+              ruffle: parrot ? { a: 0.09, f: rng.f(5, 8), ph: rng.f(0, 6), ph2: rng.f(0, 6) } : null,
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(3.3, 4.1);
+      const nl = rng.i(2, 3);
+      return {
+        petals,
+        stamens: { n: 6, r: 3, y: 0, len: L0 * 0.32, spread: 12 * DEG, anther: "linear", al: L0 * 0.1, rot: 0.3 },
+        pistil: { len: L0 * 0.25, y: 0, bend: 0, lobe: 3 },
+        ven: { kind: "tree", primaries: 3, conv: 0.55, relief: 0.035 },
+        budShell: { inner: 0.86, h: 1.0, r: 0.42, theta: 1.15 },
+        stem: { H, r0: 3.1, lean: rng.f(0, 0.1), nod: rng.f(8, 20) * DEG, wiggle: 0.05 },
+        leaves: Array.from({ length: nl - 1 }, (_, k) => ({
+          t: 0.12 + k * 0.14,
+          phi: Math.PI * (k + 1) + rng.j(0.4),
+          e: rng.f(60, 72) * DEG,
+          L: L0 * rng.f(1.5, 1.9) * (1 - k * 0.25),
+          W: L0 * rng.f(0.2, 0.26),
+          prof: { p: 0.3, eB: 0.7, eT: 1.2, b: 0.35 },
+          droop: rng.f(0.6, 1.1),
+          fold: 0.35,
+          cup: 0.15,
+          twist: rng.j(0.6),
+          ven: "parallel",
+          ruffle: { a: 0.05, f: 3, ph: 0, ph2: 1.5 },
+          petiole: 0,
+        })),
+        basal: [
+          {
+            phi: rng.f(0, TAU),
+            e: rng.f(64, 76) * DEG,
+            L: L0 * rng.f(1.9, 2.4),
+            W: L0 * rng.f(0.24, 0.3),
+            prof: { p: 0.3, eB: 0.7, eT: 1.2, b: 0.4 },
+            droop: rng.f(0.8, 1.4),
+            fold: 0.35,
+            cup: 0.15,
+            twist: rng.j(0.7),
+            ven: "parallel",
+            ruffle: { a: 0.05, f: 3, ph: 0, ph2: 1.5 },
+            petiole: 0,
+          },
+        ],
+        headPitch: 22,
+      };
+    },
+
+    lily(rng) {
+      const L0 = rng.f(88, 112);
+      const petals = [];
+      for (let w = 0; w < 2; w++) {
+        for (let k = 0; k < 3; k++) {
+          const L = L0 * rng.f(0.96, 1.04);
+          petals.push(
+            petalBase({
+              ord: 1 - w,
+              phi: (k / 3) * TAU + (w * TAU) / 6 + rng.j(0.06),
+              r: 5,
+              y: w * 1.2,
+              L,
+              W: L * rng.f(0.16, 0.22) * (w ? 1.18 : 1),
+              prof: { p: 0.42, eB: 0.85, eT: 1.1, b: 0.12 },
+              tiltC: 4 * DEG,
+              tiltO: rng.f(38, 52) * DEG,
+              incC: 0.3,
+              incO: -rng.f(1.3, 2.1),
+              tipO: -rng.f(0.3, 0.7),
+              cupC: 0.8,
+              cupO: 0.25,
+              twist: rng.j(0.45),
+              delay: w * 0.2,
+              lenC: 0.9,
+              widC: 0.7,
+              rC: 0.6,
+              ruffle: { a: rng.f(0.03, 0.06), f: rng.f(4, 7), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(4.0, 4.8);
+      const nl = rng.i(10, 16);
+      const buds = [];
+      const nb = rng.i(1, 2);
+      for (let k = 0; k < nb; k++) {
+        buds.push({ t: rng.f(0.8, 0.9), phi: rng.f(0, TAU), e: rng.f(30, 45) * DEG, len: L0 * rng.f(0.4, 0.6), bend: -0.4, scale: 0.72, bloom: 0.02 });
+      }
+      return {
+        petals,
+        stamens: { n: 6, r: 3, y: 0, len: L0 * 0.85, spread: rng.f(22, 32) * DEG, anther: "versatile", al: L0 * 0.1, rot: 0.5 },
+        pistil: { len: L0 * 0.9, y: 0, bend: L0 * 0.12, lobe: 3.5 },
+        ven: { kind: "tree", primaries: 3, conv: 0.8, midrib: true, spots: rng.chance(0.6), relief: 0.04 },
+        budShell: { inner: 0.9, h: 1.0, r: 0.2, theta: 1.0 },
+        stem: { H, r0: 3, lean: rng.f(0, 0.08), nod: rng.f(55, 80) * DEG, wiggle: 0.04 },
+        leaves: Array.from({ length: nl }, (_, k) => {
+          const t = lerp(0.06, 0.76, k / (nl - 1)) + rng.j(0.02);
+          return {
+            t,
+            phi: k * GOLD,
+            e: rng.f(25, 45) * DEG,
+            L: L0 * rng.f(0.85, 1.15) * (1 - 0.45 * t),
+            W: L0 * rng.f(0.1, 0.13) * (1 - 0.3 * t),
+            prof: { p: 0.4, eB: 0.8, eT: 1.2, b: 0.15 },
+            droop: rng.f(0.5, 1.0),
+            fold: 0.3,
+            twist: rng.j(0.5),
+            ven: "parallel",
+            petiole: 0,
+          };
+        }),
+        basal: [],
+        buds,
+        headPitch: 18,
+      };
+    },
+
+    rose(rng) {
+      const N = rng.i(24, 36);
+      const Lo = rng.f(56, 72);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const L = Lo * lerp(0.42, 1, Math.pow(t, 0.7));
+        petals.push(
+          petalBase({
+            ord: t,
+            phi: i * GOLD,
+            r: lerp(Lo * 0.03, Lo * 0.18, Math.pow(t, 0.85)),
+            y: lerp(Lo * 0.12, 0, t),
+            L,
+            W: L * lerp(0.34, 0.6, Math.pow(t, 0.6)) * rng.f(0.94, 1.06),
+            prof: { p: rng.f(0.62, 0.72), eB: 0.6, eT: rng.f(0.35, 0.55), b: 0.28 },
+            tiltC: lerp(1, 8, t) * DEG,
+            tiltO: (lerp(4, 84, Math.pow(t, 0.95)) + rng.j(3)) * DEG,
+            incC: lerp(0.35, 0.5, t),
+            incO: lerp(0.55, -0.1, t),
+            tipO: lerp(0.1, -0.55, Math.pow(t, 1.5)),
+            cupC: 1.0,
+            cupO: lerp(1.1, 0.45, t),
+            twist: rng.j(0.2),
+            delay: 1 - t,
+            lenC: 0.75,
+            widC: 0.45,
+            rC: 0.4,
+            ruffle: { a: lerp(0.02, 0.07, t), f: rng.f(2, 4), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+          })
+        );
+      }
+      const sepals = Array.from({ length: 5 }, (_, k) =>
+        petalBase({
+          phi: (k / 5) * TAU + rng.j(0.1),
+          r: Lo * 0.07,
+          y: -Lo * 0.04,
+          L: Lo * rng.f(0.55, 0.75),
+          W: Lo * 0.08,
+          prof: { p: 0.25, eB: 0.8, eT: 1.4, b: 0.45 },
+          tiltC: 10 * DEG,
+          tiltO: rng.f(115, 140) * DEG,
+          incC: 0.3,
+          incO: -0.4,
+          tipO: -0.3,
+          cupC: 0.4,
+          cupO: 0.3,
+          rC: 1,
+          twist: rng.j(0.4),
+        })
+      );
+      const H = Lo * rng.f(4.4, 5.4);
+      const pairs = rng.chance(0.6) ? 2 : 3;
+      return {
+        petals,
+        sepals,
+        ven: { kind: "tree", primaries: 3, conv: 0.35, relief: 0.03 },
+        budShell: { inner: 0.3, h: 0.95, r: 0.36, theta: 1.5 },
+        stem: { H, r0: 3.3, hip: Lo * 0.075, lean: rng.f(0.03, 0.12), nod: rng.f(18, 38) * DEG, wiggle: 0.08, thorns: rng.i(6, 12) },
+        compound: Array.from({ length: rng.i(2, 3) }, (_, k) => ({
+          t: lerp(0.25, 0.68, k / 2) + rng.j(0.04),
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(30, 45) * DEG,
+          rachis: Lo * rng.f(0.9, 1.15),
+          droop: rng.f(0.3, 0.6),
+          pairs,
+          leaflet: {
+            L: Lo * rng.f(0.42, 0.55),
+            W: Lo * rng.f(0.15, 0.19),
+            prof: { p: 0.45, eB: 0.8, eT: 1, b: 0.05 },
+            droop: 0.35,
+            fold: 0.25,
+            serr: 0.14,
+            teeth: 9,
+            ven: "pinnate",
+            loops: false,
+            petiole: 0,
+          },
+        })),
+        leaves: [],
+        basal: [],
+        buds: rng.chance(0.6) ? [{ t: rng.f(0.72, 0.82), phi: rng.f(0, TAU), e: 35 * DEG, len: Lo * 0.7, bend: -0.25, scale: 0.55, bloom: 0 }] : [],
+        headPitch: 30,
+      };
+    },
+
+    poppy(rng) {
+      const L0 = rng.f(68, 86);
+      const petals = [];
+      for (let w = 0; w < 2; w++) {
+        for (let k = 0; k < 2; k++) {
+          // the inner pair is smaller and more upright, cupped inside the outer pair
+          const L = L0 * (w ? 0.86 : 1) * rng.f(0.96, 1.04);
+          petals.push(
+            petalBase({
+              ord: 1 - w,
+              phi: k * Math.PI + (w * Math.PI) / 2 + rng.j(0.08),
+              r: 5,
+              y: w * 2,
+              L,
+              W: L * rng.f(0.62, 0.74) * (w ? 0.82 : 1),
+              prof: { p: rng.f(0.55, 0.65), eB: 0.55, eT: 0.4, b: 0.3 },
+              tiltC: 6 * DEG,
+              tiltO: (rng.f(58, 74) - w * 20) * DEG,
+              incC: 0.5,
+              incO: rng.f(0.05, 0.3),
+              tipO: rng.f(-0.25, 0.1),
+              cupC: 1.3,
+              cupO: rng.f(0.35, 0.55),
+              twist: rng.j(0.15),
+              delay: w * 0.25,
+              lenC: 0.6,
+              widC: 0.5,
+              rC: 0.5,
+              ruffle: { a: rng.f(0.035, 0.055), f: rng.f(3, 5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(4.0, 5.0);
+      return {
+        petals,
+        centre: { kind: "capsule", R: L0 * 0.12, H: L0 * 0.2, rays: rng.i(7, 12) },
+        stamens: { n: rng.i(60, 110), r: L0 * 0.09, y: 2, len: L0 * 0.16, spread: 38 * DEG, anther: "blob", al: L0 * 0.03, rot: 0 },
+        ven: { kind: "tree", primaries: 5, conv: 0.25, relief: 0.05 },
+        budShell: { inner: 0.82, h: 0.8, r: 0.42, theta: 1.5 },
+        stem: { H, r0: 2.3, lean: rng.f(0.04, 0.14), nod: rng.f(18, 34) * DEG, wiggle: 0.12, hairs: 90 },
+        leaves: [
+          {
+            t: rng.f(0.22, 0.32),
+            phi: rng.f(0, TAU),
+            e: 40 * DEG,
+            L: L0 * rng.f(0.6, 0.8),
+            W: L0 * rng.f(0.14, 0.18),
+            prof: { p: 0.5, eB: 0.9, eT: 1.1, b: 0.05 },
+            droop: 0.5,
+            fold: 0.25,
+            twist: rng.j(0.4),
+            serr: 0.4,
+            teeth: 5,
+            ven: "pinnate",
+            loops: false,
+            petiole: 0,
+          },
+        ],
+        basal: Array.from({ length: rng.i(2, 4) }, (_, k) => ({
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(28, 42) * DEG,
+          L: L0 * rng.f(1.0, 1.35),
+          W: L0 * rng.f(0.2, 0.26),
+          prof: { p: 0.55, eB: 0.9, eT: 1.1, b: 0.02 },
+          droop: rng.f(0.5, 0.9),
+          fold: 0.25,
+          twist: rng.j(0.4),
+          serr: 0.38,
+          teeth: 6,
+          ven: "pinnate",
+          loops: false,
+          petiole: L0 * 0.25,
+          petR: 1.2,
+        })),
+        buds: rng.chance(0.55) ? [{ t: rng.f(0.3, 0.42), phi: rng.f(0, TAU), e: 55 * DEG, len: H * 0.45, bend: 2.4, scale: 0.6, bloom: 0, hairs: 30 }] : [],
+        headPitch: 34,
+      };
+    },
+    sunflower(rng) {
+      const N = rng.pick([21, 34, 34, 34]);
+      const L0 = rng.f(58, 78);
+      const R = L0 * rng.f(0.55, 0.72);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const ring = i % 2;
+        const L = L0 * rng.f(0.9, 1.08);
+        petals.push(
+          petalBase({
+            ord: ring ? 0 : 1,
+            phi: (i / N) * TAU + rng.j(0.04),
+            r: R * 0.97,
+            y: ring ? 1.5 : 0,
+            L,
+            W: L * rng.f(0.14, 0.2),
+            prof: { p: 0.45, eB: 0.8, eT: 1.2, b: 0.35 },
+            // ray florets stay folded in over the disc, small, until the bracts part
+            tiltC: 6 * DEG,
+            tiltO: (rng.f(78, 95) - ring * 6) * DEG,
+            incC: 0.9,
+            incO: rng.f(-0.25, 0.1),
+            tipO: rng.f(-0.3, 0.1),
+            cupC: 0.5,
+            cupO: rng.f(0.15, 0.35),
+            twist: rng.j(0.4),
+            delay: rng.f(0.15, 0.35),
+            lenC: 0.2,
+            widC: 0.12,
+            rC: 0.45,
+          })
+        );
+      }
+      // phyllaries: overlapping rows of broad, sharp-tipped bracts on the back of the head; closed over
+      // the bud, then laid back
+      const sepals = [];
+      const rows = 3;
+      const back = R * 0.42;
+      for (let row = 0; row < rows; row++) {
+        const n = Math.round(lerp(14, 10, row / (rows - 1)));
+        const sB = lerp(0.04, 0.55, row / (rows - 1)); // position down the bowl
+        const r = lerp(R, 0.22 * R, sB);
+        const y = -back * (1 - (1 - sB) * (1 - sB));
+        for (let i = 0; i < n; i++) {
+          const L = R * lerp(0.62, 0.42, row / (rows - 1)) * rng.f(0.92, 1.08);
+          sepals.push(
+            petalBase({
+              phi: ((i + (row % 2) * 0.5) / n) * TAU + rng.j(0.05),
+              r,
+              y,
+              L,
+              W: L * 0.42,
+              prof: { p: 0.32, eB: 0.8, eT: 1.6, b: 0.45 },
+              tiltC: lerp(62, 96, row / (rows - 1)) * DEG,
+              tiltO: lerp(98, 140, row / (rows - 1)) * DEG,
+              incC: lerp(0.7, 0.4, row / (rows - 1)),
+              noArch: true,
+              incO: -0.25,
+              tipO: -0.4,
+              cupC: 0.45,
+              cupO: 0.25,
+              lenC: 0.5,
+              widC: 0.5,
+              rC: 0.45,
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(5, 6.4);
+      const nl = rng.i(6, 9);
+      return {
+        petals,
+        sepals,
+        centre: { kind: "disc", R, h: R * rng.f(0.12, 0.22), back, grow: 0.45, nF: Math.round(clamp(R * R * 0.9, 300, 1100)) },
+        ven: { kind: "parallel", conv: 0.6, relief: 0.04 },
+        budShell: { inner: 0.9, h: 0.9, r: 0.75, theta: 0.3 },
+        stem: { H, r0: 4.5, lean: rng.f(0, 0.1), nod: rng.f(45, 70) * DEG, wiggle: 0.04, hairs: 120 },
+        leaves: Array.from({ length: nl }, (_, k) => {
+          const t = lerp(0.08, 0.8, k / (nl - 1));
+          const L = L0 * rng.f(1.0, 1.35) * (1 - 0.4 * t);
+          return {
+            t,
+            phi: k * GOLD,
+            e: rng.f(30, 50) * DEG,
+            L,
+            W: L * rng.f(0.36, 0.45),
+            prof: { p: 0.3, eB: 0.5, eT: 1.1, b: 0.25 },
+            droop: rng.f(0.6, 1.0),
+            fold: 0.2,
+            twist: rng.j(0.4),
+            serr: 0.12,
+            teeth: 10,
+            ven: "pinnate",
+            loops: true,
+            petiole: L * 0.45,
+            petR: 1.6,
+          };
+        }),
+        basal: [],
+        headPitch: 20,
+      };
+    },
+
+    anemone(rng) {
+      const n = rng.i(6, 8);
+      const L0 = rng.f(45, 60);
+      const petals = [];
+      for (let i = 0; i < n; i++) {
+        const L = L0 * rng.f(0.93, 1.05);
+        petals.push(
+          petalBase({
+            ord: i % 2,
+            phi: (i / n) * TAU + rng.j(0.1),
+            r: 4,
+            y: (i % 2) * 1.2,
+            L,
+            W: L * rng.f(0.42, 0.55),
+            prof: { p: 0.6, eB: 0.6, eT: 0.45, b: 0.3 },
+            tiltC: 6 * DEG,
+            tiltO: rng.f(55, 72) * DEG,
+            incC: 0.5,
+            incO: rng.f(0.05, 0.3),
+            tipO: rng.f(-0.2, 0.05),
+            cupC: 1.1,
+            cupO: rng.f(0.25, 0.5),
+            twist: rng.j(0.12),
+            delay: (i % 2) * 0.2,
+            lenC: 0.6,
+            widC: 0.5,
+            rC: 0.6,
+          })
+        );
+      }
+      const H = L0 * rng.f(4, 5);
+      return {
+        petals,
+        centre: { kind: "disc", R: L0 * 0.15, h: L0 * 0.15 * rng.f(0.7, 1.0), nF: rng.i(60, 90), y: 2 },
+        stamens: { n: rng.i(70, 120), r: L0 * 0.17, y: 1, len: L0 * 0.17, spread: 60 * DEG, anther: "blob", al: L0 * 0.03, rot: 0 },
+        ven: { kind: "tree", primaries: 5, conv: 0.3, relief: 0.03 },
+        budShell: { inner: 0.85, h: 0.75, r: 0.45, theta: 1.3 },
+        stem: { H, r0: 2.2, lean: rng.f(0.03, 0.12), nod: rng.f(15, 35) * DEG, wiggle: 0.08, hairs: 40 },
+        leaves: Array.from({ length: 3 }, (_, k) => ({
+          t: 0.72,
+          phi: (k / 3) * TAU + 0.4,
+          e: 30 * DEG,
+          L: L0 * rng.f(0.6, 0.75),
+          W: L0 * 0.12,
+          prof: { p: 0.5, eB: 0.9, eT: 1.2, b: 0.05 },
+          droop: 0.3,
+          fold: 0.2,
+          twist: rng.j(0.3),
+          serr: 0.45,
+          teeth: 5,
+          ven: "pinnate",
+          loops: false,
+          petiole: 0,
+        })),
+        basal: Array.from({ length: rng.i(3, 4) }, (_, k) => ({
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(28, 42) * DEG,
+          L: L0 * rng.f(0.8, 1.1),
+          W: L0 * rng.f(0.2, 0.26),
+          prof: { p: 0.5, eB: 0.8, eT: 1.1, b: 0.03 },
+          droop: rng.f(0.5, 0.9),
+          fold: 0.2,
+          twist: rng.j(0.4),
+          serr: 0.45,
+          teeth: 6,
+          ven: "pinnate",
+          loops: false,
+          petiole: L0 * 0.5,
+          petR: 1.1,
+        })),
+        headPitch: 35,
+      };
+    },
+
+    magnolia(rng) {
+      const n = rng.pick([6, 9, 9, 12]);
+      const L0 = rng.f(70, 92);
+      const nw = n / 3;
+      const petals = [];
+      for (let i = 0; i < n; i++) {
+        const w = Math.floor(i / 3);
+        const k = i % 3;
+        const L = L0 * (1 - 0.06 * w) * rng.f(0.96, 1.04);
+        petals.push(
+          petalBase({
+            ord: nw - 1 - w,
+            phi: (k / 3) * TAU + w * 40 * DEG + rng.j(0.06),
+            r: 6 - w,
+            y: w * 1.5,
+            L,
+            W: L * rng.f(0.3, 0.4),
+            prof: { p: rng.f(0.6, 0.7), eB: 0.7, eT: rng.f(0.45, 0.65), b: 0.25 },
+            tiltC: 3 * DEG,
+            tiltO: (rng.f(22, 42) - w * 7) * DEG,
+            incC: 0.4,
+            incO: rng.f(0.15, 0.4),
+            tipO: rng.f(-0.1, 0.25),
+            cupC: 1.1,
+            cupO: rng.f(0.7, 1.0),
+            twist: rng.j(0.15),
+            delay: w * 0.25,
+            lenC: 0.7,
+            widC: 0.6,
+            rC: 0.8,
+          })
+        );
+      }
+      const H = L0 * rng.f(3, 3.8);
+      const nl = rng.i(3, 5);
+      return {
+        petals,
+        centre: { kind: "cone", R: L0 * 0.075, H: L0 * 0.3, n: rng.i(24, 40), y: 1 },
+        stamens: { n: rng.i(40, 60), r: L0 * 0.06, y: 2, len: L0 * 0.07, spread: 35 * DEG, anther: "linear", al: L0 * 0.04, rot: 0 },
+        ven: { kind: "tree", primaries: 3, conv: 0.7, relief: 0.03 },
+        budShell: { inner: 0.85, h: 1.05, r: 0.3, theta: 1.1 },
+        stem: { H, r0: 4, lean: rng.f(0.1, 0.25), nod: rng.f(5, 20) * DEG, wiggle: 0.1 },
+        leaves: Array.from({ length: nl }, (_, k) => ({
+          t: lerp(0.15, 0.72, k / (nl - 1)),
+          phi: k * GOLD,
+          e: rng.f(30, 48) * DEG,
+          L: L0 * rng.f(1.1, 1.45),
+          W: L0 * rng.f(0.28, 0.36),
+          prof: { p: 0.55, eB: 0.9, eT: 1, b: 0.05 },
+          droop: rng.f(0.3, 0.6),
+          fold: 0.15,
+          twist: rng.j(0.4),
+          ven: "pinnate",
+          loops: true,
+          petiole: L0 * 0.18,
+          petR: 1.5,
+        })),
+        basal: [],
+        headPitch: 22,
+      };
+    },
+
+    hibiscus(rng) {
+      const L0 = rng.f(65, 85);
+      const turn = rng.chance(0.5) ? 1 : -1;
+      const petals = Array.from({ length: 5 }, (_, k) => {
+        const L = L0 * rng.f(0.96, 1.04);
+        return petalBase({
+          ord: k,
+          phi: (k / 5) * TAU + rng.j(0.05),
+          r: 4,
+          y: k * 0.3,
+          L,
+          W: L * rng.f(0.5, 0.58),
+          prof: { p: 0.68, eB: 0.55, eT: 0.4, b: 0.12 },
+          tiltC: 8 * DEG,
+          tiltO: rng.f(55, 70) * DEG,
+          incC: 0.5,
+          incO: rng.f(-0.1, 0.15),
+          tipO: rng.f(-0.55, -0.3),
+          cupC: 1.0,
+          cupO: rng.f(0.3, 0.5),
+          twist: turn * rng.f(0.25, 0.4),
+          delay: k * 0.05,
+          lenC: 0.55,
+          widC: 0.4,
+          rC: 0.6,
+          ruffle: { a: rng.f(0.03, 0.05), f: rng.f(3, 4.5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+        });
+      });
+      const H = L0 * rng.f(3.2, 4);
+      const nl = rng.i(3, 5);
+      return {
+        petals,
+        centre: { kind: "column", len: L0 * rng.f(0.85, 1.1), r: L0 * 0.022, n: rng.i(30, 48), fl: L0 * 0.045, al: L0 * 0.028, lobe: L0 * 0.03, bend: rng.f(0.15, 0.35) },
+        ven: { kind: "tree", primaries: 5, conv: 0.25, relief: 0.035 },
+        budShell: { inner: 0.9, h: 1.1, r: 0.28, theta: 1.25 },
+        stem: { H, r0: 3, lean: rng.f(0.05, 0.2), nod: rng.f(20, 40) * DEG, wiggle: 0.07 },
+        leaves: Array.from({ length: nl }, (_, k) => {
+          const L = L0 * rng.f(0.8, 1.05);
+          return {
+            t: lerp(0.2, 0.75, k / (nl - 1)),
+            phi: k * GOLD,
+            e: rng.f(30, 45) * DEG,
+            L,
+            W: L * rng.f(0.32, 0.38),
+            prof: { p: 0.4, eB: 0.7, eT: 1.2, b: 0.1 },
+            droop: rng.f(0.4, 0.7),
+            fold: 0.2,
+            twist: rng.j(0.4),
+            serr: 0.12,
+            teeth: 11,
+            ven: "pinnate",
+            loops: false,
+            petiole: L * 0.4,
+            petR: 1.2,
+          };
+        }),
+        basal: [],
+        headPitch: 30,
+      };
+    },
+
+    waterlily(rng) {
+      const N = rng.i(16, 26);
+      const Lo = rng.f(48, 62);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const L = Lo * lerp(0.7, 1, Math.pow(t, 0.8)) * rng.f(0.96, 1.04);
+        petals.push(
+          petalBase({
+            ord: t,
+            phi: i * GOLD,
+            r: lerp(Lo * 0.1, Lo * 0.15, t),
+            y: lerp(4, 0, t),
+            L,
+            W: L * rng.f(0.2, 0.27),
+            prof: { p: 0.45, eB: 0.75, eT: rng.f(1, 1.4), b: 0.2 },
+            tiltC: lerp(3, 10, t) * DEG,
+            tiltO: (lerp(30, 88, t) + rng.j(3)) * DEG,
+            incC: 0.4,
+            incO: lerp(0.25, -0.05, t),
+            cupC: 0.9,
+            cupO: lerp(0.6, 0.25, t),
+            twist: rng.j(0.1),
+            delay: 1 - t,
+            lenC: 0.7,
+            widC: 0.5,
+            rC: 0.5,
+          })
+        );
+      }
+      const sepals = Array.from({ length: 4 }, (_, k) => {
+        const L = Lo * rng.f(0.95, 1.05);
+        return petalBase({
+          phi: (k / 4) * TAU + rng.j(0.05),
+          r: Lo * 0.15,
+          y: -1,
+          L,
+          W: L * 0.24,
+          prof: { p: 0.45, eB: 0.75, eT: 1.1, b: 0.2 },
+          tiltC: 8 * DEG,
+          tiltO: rng.f(90, 100) * DEG,
+          incC: 0.3,
+          incO: -0.05,
+          cupC: 0.8,
+          cupO: 0.3,
+          rC: 1,
+        });
+      });
+      const pads = [];
+      const np = rng.i(2, 4);
+      for (let k = 0; k < np; k++) {
+        const a = rng.f(0, TAU);
+        const d = Lo * rng.f(1.3, 2.3);
+        pads.push({ floating: true, base: V(Math.cos(a) * d, rng.f(-1, 1), Math.sin(a) * d), R: Lo * rng.f(0.85, 1.25), notch: rng.f(0.16, 0.28), bowl: 0.01, wave: 0.015, waves: 5, ph: rng.f(0, TAU) });
+      }
+      return {
+        petals,
+        sepals,
+        centre: { kind: "capsule", R: Lo * 0.08, H: Lo * 0.06, rays: rng.i(10, 16) },
+        stamens: { n: rng.i(60, 100), r: Lo * 0.1, y: 2, len: Lo * 0.2, spread: rng.f(25, 40) * DEG, anther: "linear", al: Lo * 0.08, rot: 0 },
+        ven: { kind: "tree", primaries: 3, conv: 0.8, relief: 0.035 },
+        budShell: { inner: 0.5, h: 1.0, r: 0.3, theta: 0.9 },
+        stem: { H: Lo * rng.f(0.15, 0.3), r0: 3, lean: 0, nod: rng.f(0, 10) * DEG, wiggle: 0.02 },
+        leaves: [],
+        basal: [],
+        peltate: pads,
+        headPitch: 40,
+        plantPitch: 35,
+      };
+    },
+
+    peony(rng) {
+      const N = rng.i(26, 36);
+      const Lo = rng.f(55, 70);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const L = Lo * lerp(0.45, 1, Math.pow(t, 0.7));
+        petals.push(
+          petalBase({
+            ord: t,
+            phi: i * GOLD,
+            r: lerp(Lo * 0.03, Lo * 0.2, Math.pow(t, 0.85)),
+            y: lerp(Lo * 0.1, 0, t),
+            L,
+            W: L * lerp(0.5, 0.75, Math.pow(t, 0.6)) * rng.f(0.94, 1.06),
+            prof: { p: 0.6, eB: 0.55, eT: 0.35, b: 0.3 },
+            tiltC: lerp(1, 8, t) * DEG,
+            tiltO: (lerp(10, 75, Math.pow(t, 0.9)) + rng.j(4)) * DEG,
+            incC: lerp(0.35, 0.5, t),
+            incO: lerp(0.6, 0, t),
+            tipO: lerp(0.1, -0.2, t),
+            cupC: 0.9,
+            cupO: lerp(0.8, 0.4, t),
+            twist: rng.j(0.25),
+            delay: 1 - t,
+            lenC: 0.7,
+            widC: 0.45,
+            rC: 0.4,
+            ruffle: { a: lerp(0.025, 0.05, t), f: rng.f(2, 3.5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+          })
+        );
+      }
+      const sepals = Array.from({ length: 5 }, (_, k) =>
+        petalBase({
+          phi: (k / 5) * TAU + rng.j(0.1),
+          r: Lo * 0.08,
+          y: -Lo * 0.04,
+          L: Lo * rng.f(0.38, 0.5),
+          W: Lo * 0.12,
+          prof: { p: 0.4, eB: 0.7, eT: 0.8, b: 0.45 },
+          tiltC: 10 * DEG,
+          tiltO: rng.f(100, 120) * DEG,
+          incC: 0.3,
+          incO: -0.2,
+          cupC: 0.6,
+          cupO: 0.4,
+          rC: 1,
+        })
+      );
+      const H = Lo * rng.f(3.6, 4.4);
+      return {
+        petals,
+        sepals,
+        ven: { kind: "tree", primaries: 3, conv: 0.3, relief: 0.035 },
+        budShell: { inner: 0.3, h: 0.8, r: 0.48, theta: 1.6 },
+        stem: { H, r0: 3.4, lean: rng.f(0.03, 0.1), nod: rng.f(15, 30) * DEG, wiggle: 0.06 },
+        compound: Array.from({ length: rng.i(2, 3) }, (_, k) => ({
+          t: lerp(0.3, 0.68, k / 2) + rng.j(0.04),
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(30, 45) * DEG,
+          rachis: Lo * rng.f(0.6, 0.8),
+          droop: rng.f(0.3, 0.5),
+          pairs: 1,
+          leaflet: {
+            L: Lo * rng.f(0.55, 0.75),
+            W: Lo * rng.f(0.12, 0.16),
+            prof: { p: 0.4, eB: 0.8, eT: 1.2, b: 0.05 },
+            droop: 0.35,
+            fold: 0.2,
+            ven: "pinnate",
+            loops: true,
+            petiole: 0,
+          },
+        })),
+        leaves: [],
+        basal: [],
+        headPitch: 30,
+      };
+    },
+
+    // cosmos: eight broad, fan-shaped rays with a toothed tip round a small disc; thread-fine leaves
+    cosmos(rng) {
+      const N = rng.pick([8, 8, 8, 9]);
+      const L0 = rng.f(46, 58);
+      const R = L0 * rng.f(0.16, 0.2);
+      const petals = [];
+      for (let i = 0; i < N; i++) {
+        const L = L0 * rng.f(0.94, 1.05);
+        petals.push(
+          petalBase({
+            ord: i % 2,
+            phi: (i / N) * TAU + rng.j(0.05),
+            r: R * 0.95,
+            y: (i % 2) * 1.2,
+            L,
+            W: L * rng.f(0.3, 0.36),
+            prof: { p: 0.72, eB: 0.75, eT: 0.4, b: 0.18, tw: 0.82 },
+            notch: 0.06,
+            lobes: 3,
+            // a shallow bowl: each ray rises from the disc, lies out, and its tip lifts or dips a
+            // little; cupped across, pleated lengthwise, with a gentle wave along the edges
+            tiltC: 8 * DEG,
+            tiltO: rng.f(58, 72) * DEG,
+            incC: 0.5,
+            incO: rng.f(0.2, 0.55),
+            tipO: rng.f(-0.35, 0.1),
+            cupC: 0.9,
+            cupO: rng.f(0.35, 0.6),
+            twist: rng.j(0.3),
+            ruffle: { a: rng.f(0.02, 0.035), f: rng.f(1.5, 2.5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+            delay: (i % 2) * 0.15,
+            lenC: 0.35,
+            widC: 0.35,
+            rC: 0.6,
+          })
+        );
+      }
+      const sepals = [];
+      for (let row = 0; row < 2; row++) {
+        for (let i = 0; i < 8; i++) {
+          sepals.push(
+            petalBase({
+              phi: ((i + row * 0.5) / 8) * TAU,
+              r: R * 0.7,
+              y: -1.5 - row * 2,
+              L: R * (row ? 0.9 : 1.1),
+              W: R * (row ? 0.12 : 0.28),
+              prof: { p: 0.35, eB: 0.8, eT: 1.3, b: 0.4 },
+              tiltC: (row ? 70 : 20) * DEG,
+              tiltO: (row ? 125 : 100) * DEG,
+              incC: 0.4,
+              incO: 0,
+              cupC: 0.4,
+              cupO: 0.2,
+              rC: 0.6,
+              noArch: !!row,
+            })
+          );
+        }
+      }
+      const H = L0 * rng.f(4.5, 5.5);
+      const nl = rng.i(4, 6);
+      return {
+        petals,
+        sepals,
+        centre: { kind: "disc", R, h: R * rng.f(0.35, 0.55), grow: 0.6, back: R * 0.3, nF: rng.i(70, 110) },
+        ven: { kind: "parallel", conv: 0.35, relief: 0.1 },
+        stem: { H, r0: 1.8, lean: rng.f(0.04, 0.12), nod: rng.f(20, 40) * DEG, wiggle: 0.1 },
+        leaves: Array.from({ length: nl }, (_, k) => ({
+          t: lerp(0.12, 0.6, k / (nl - 1)),
+          phi: k * GOLD,
+          e: rng.f(35, 50) * DEG,
+          L: L0 * rng.f(0.7, 0.95),
+          W: L0 * 0.025,
+          prof: { p: 0.4, eB: 1, eT: 1.1, b: 0.3 },
+          droop: rng.f(0.4, 0.8),
+          fold: 0,
+          twist: rng.j(0.6),
+          ven: "parallel",
+          petiole: 0,
+        })),
+        basal: [],
+        headPitch: 30,
+      };
+    },
+
+    // cherry blossom: five notched, fan-shaped petals, a spray of stamens, and a cluster of buds
+    sakura(rng) {
+      const L0 = rng.f(28, 34);
+      const petals = [];
+      for (let i = 0; i < 5; i++) {
+        petals.push(
+          petalBase({
+            ord: i,
+            phi: (i / 5) * TAU + rng.j(0.05),
+            r: L0 * 0.12,
+            y: i * 0.15,
+            L: L0 * rng.f(0.95, 1.04),
+            W: L0 * rng.f(0.42, 0.5),
+            prof: { p: 0.7, eB: 0.7, eT: 0.45, b: 0.18, tw: 0.62 },
+            notch: rng.f(0.09, 0.14),
+            // deep, round cups that open into a saucer, the notched rims turning back a little; the
+            // petals sit at slightly different angles and wave at the edge
+            tiltC: 5 * DEG,
+            tiltO: rng.f(44, 60) * DEG,
+            incC: 0.5,
+            incO: rng.f(0.35, 0.7),
+            tipO: rng.f(-0.45, -0.15),
+            cupC: 1.2,
+            cupO: rng.f(0.7, 0.95),
+            twist: rng.j(0.25),
+            ruffle: { a: rng.f(0.025, 0.045), f: rng.f(1.5, 2.5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+            delay: 0.1 * (i % 2),
+            lenC: 0.5,
+            widC: 0.45,
+            rC: 0.6,
+          })
+        );
+      }
+      const sepals = Array.from({ length: 5 }, (_, k) =>
+        petalBase({
+          phi: ((k + 0.5) / 5) * TAU,
+          r: L0 * 0.1,
+          y: -1,
+          L: L0 * 0.32,
+          W: L0 * 0.1,
+          prof: { p: 0.35, eB: 0.8, eT: 1.2, b: 0.5 },
+          tiltC: 10 * DEG,
+          tiltO: rng.f(105, 125) * DEG,
+          incC: 0.6,
+          incO: -0.2,
+          cupC: 0.5,
+          cupO: 0.3,
+          rC: 1,
+        })
+      );
+      const H = L0 * rng.f(6, 7.5);
+      const nb = rng.i(2, 3);
+      return {
+        petals,
+        sepals,
+        stamens: { n: rng.i(30, 40), r: L0 * 0.08, y: 0.5, len: L0 * 0.45, spread: 35 * DEG, anther: "blob", al: L0 * 0.035, rot: 0 },
+        pistil: { len: L0 * 0.5, y: 0, bend: L0 * 0.04, lobe: 1.2 },
+        ven: { kind: "tree", primaries: 5, conv: 0.35, relief: 0.06 },
+        stem: { H, r0: 1.6, lean: rng.f(0.15, 0.3), nod: rng.f(40, 65) * DEG, wiggle: 0.18 },
+        leaves: Array.from({ length: 2 }, (_, k) => ({
+          t: lerp(0.55, 0.75, k),
+          phi: k * GOLD + 1,
+          e: rng.f(25, 40) * DEG,
+          L: L0 * rng.f(2, 2.4),
+          W: L0 * rng.f(0.42, 0.5),
+          prof: { p: 0.55, eB: 0.8, eT: 1.4, b: 0.05 },
+          droop: rng.f(0.4, 0.7),
+          fold: 0.15,
+          twist: rng.j(0.4),
+          serr: 0.08,
+          teeth: 22,
+          ven: "pinnate",
+          loops: false,
+          petiole: L0 * 0.3,
+          petR: 0.8,
+        })),
+        basal: [],
+        buds: Array.from({ length: nb }, (_, k) => ({ t: rng.f(0.82, 0.94), phi: (k / nb) * TAU + rng.f(0, 1), e: rng.f(30, 50) * DEG, len: L0 * rng.f(1.2, 1.8), bend: 0.4, scale: 1, bloom: rng.pick([0.05, 0.35, 0.7, 0.95]) })),
+        headPitch: 38,
+      };
+    },
+
+    // daffodil: six tepals laid back round a frilled trumpet, nodding from a sheath on a bare stalk
+    daffodil(rng) {
+      const L0 = rng.f(40, 50);
+      const petals = [];
+      for (let i = 0; i < 6; i++) {
+        const w = i % 2;
+        petals.push(
+          petalBase({
+            ord: w ? 1 : 0,
+            phi: (i / 6) * TAU + rng.j(0.05),
+            r: L0 * 0.14,
+            y: w ? -0.5 : 0.5,
+            L: L0 * rng.f(0.95, 1.04) * (w ? 1.02 : 0.97),
+            W: L0 * rng.f(0.3, 0.36),
+            prof: { p: 0.5, eB: 0.7, eT: 1.1, b: 0.35 },
+            tiltC: 4 * DEG,
+            tiltO: rng.f(84, 100) * DEG,
+            incC: 0.4,
+            incO: rng.f(-0.15, 0.1),
+            tipO: rng.f(-0.1, 0.15),
+            cupC: 1,
+            cupO: rng.f(0.1, 0.3),
+            twist: rng.j(0.25),
+            delay: w * 0.15,
+            lenC: 0.55,
+            widC: 0.45,
+            rC: 0.7,
+          })
+        );
+      }
+      const H = L0 * rng.f(5.5, 6.5);
+      const trumpet = rng.chance(0.5);
+      return {
+        petals,
+        centre: {
+          kind: "corona",
+          r0: L0 * 0.12,
+          R: L0 * (trumpet ? rng.f(0.32, 0.38) : rng.f(0.26, 0.32)),
+          H: L0 * (trumpet ? rng.f(0.75, 0.95) : rng.f(0.28, 0.4)),
+          flare: trumpet ? 2.4 : 1.3,
+          frill: rng.f(0.06, 0.12),
+          lobes: rng.pick([6, 7, 9]),
+          ribs: 12,
+          y: 0,
+        },
+        stamens: { n: 6, r: L0 * 0.05, y: 0.5, len: L0 * 0.35, spread: 8 * DEG, anther: "linear", al: L0 * 0.07, rot: 0 },
+        ven: { kind: "parallel", conv: 0.75, relief: 0.03 },
+        stem: { H, r0: 2.6, lean: rng.f(0, 0.06), nod: rng.f(70, 90) * DEG, wiggle: 0.03 },
+        leaves: [],
+        basal: Array.from({ length: rng.i(4, 6) }, (_, k) => ({
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(70, 82) * DEG,
+          L: H * rng.f(0.6, 0.85),
+          W: L0 * rng.f(0.09, 0.12),
+          prof: { p: 0.4, eB: 0.6, eT: 1.6, b: 0.75 },
+          droop: rng.f(0.4, 1.1),
+          fold: 0.25,
+          twist: rng.j(0.8),
+          ven: "parallel",
+          petiole: 0,
+        })),
+        headPitch: 14,
+        plantPitch: 8,
+      };
+    },
+
+    // dahlia: a dense rosette of cupped rays in a spiral, younger ones still upright at the centre
+    dahlia(rng) {
+      const N = rng.i(36, 56);
+      const Lo = rng.f(44, 54);
+      const petals = [];
+      const quill = rng.f(0.6, 1.25);
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const L = Lo * lerp(0.42, 1, Math.pow(t, 0.7)) * rng.f(0.95, 1.05);
+        petals.push(
+          petalBase({
+            ord: t,
+            phi: i * GOLD,
+            r: lerp(Lo * 0.05, Lo * 0.16, Math.sqrt(t)),
+            y: lerp(2, 0, t),
+            L,
+            W: L * rng.f(0.26, 0.32),
+            prof: { p: 0.5, eB: 0.7, eT: 0.8, b: 0.3 },
+            tiltC: lerp(2, 10, t) * DEG,
+            tiltO: lerp(6, 92, Math.pow(t, 0.85)) * DEG,
+            incC: 0.6,
+            incO: lerp(0.9, 0.05, t),
+            tipO: lerp(0.2, -0.1, t),
+            cupC: 1.2,
+            cupO: lerp(1.4, 0.6, t) * quill,
+            twist: rng.j(0.08),
+            delay: 1 - t,
+            lenC: 0.6,
+            widC: 0.45,
+            rC: 0.4,
+          })
+        );
+      }
+      const H = Lo * rng.f(4.5, 5.5);
+      return {
+        petals,
+        ven: { kind: "parallel", conv: 0.6, relief: 0.03 },
+        stem: { H, r0: 3, lean: rng.f(0.03, 0.1), nod: rng.f(15, 30) * DEG, wiggle: 0.05 },
+        compound: Array.from({ length: rng.i(2, 3) }, (_, k) => ({
+          t: lerp(0.25, 0.6, k / 2) + rng.j(0.04),
+          phi: k * GOLD + rng.j(0.3),
+          e: rng.f(30, 45) * DEG,
+          rachis: Lo * rng.f(0.9, 1.1),
+          droop: rng.f(0.3, 0.5),
+          pairs: 2,
+          leaflet: {
+            L: Lo * rng.f(0.5, 0.65),
+            W: Lo * rng.f(0.16, 0.2),
+            prof: { p: 0.45, eB: 0.8, eT: 1.1, b: 0.05 },
+            droop: 0.3,
+            fold: 0.2,
+            serr: 0.12,
+            teeth: 8,
+            ven: "pinnate",
+            loops: false,
+            petiole: 0,
+          },
+        })),
+        leaves: [],
+        basal: [],
+        headPitch: 34,
+      };
+    },
+
+    // iris: three upright standards, three falls hanging out and down, and three petal-like style arms
+    // lying over the falls
+    iris(rng) {
+      const L0 = rng.f(55, 68);
+      const petals = [];
+      const ph0 = rng.f(0, TAU);
+      for (let k = 0; k < 3; k++) {
+        const phF = ph0 + (k / 3) * TAU;
+        const phS = phF + Math.PI / 3;
+        // standards (innermost)
+        petals.push(
+          petalBase({
+            ord: 0,
+            phi: phS + rng.j(0.05),
+            r: L0 * 0.06,
+            y: 1,
+            L: L0 * rng.f(0.85, 0.95),
+            W: L0 * rng.f(0.3, 0.36),
+            prof: { p: 0.62, eB: 1.1, eT: 0.6, b: 0.12 },
+            tiltC: 2 * DEG,
+            tiltO: rng.f(16, 26) * DEG,
+            incC: 0.6,
+            incO: rng.f(0.25, 0.5),
+            tipO: 0.25,
+            cupC: 1.2,
+            cupO: rng.f(0.45, 0.65),
+            twist: rng.j(0.15),
+            delay: 0.2,
+            lenC: 0.6,
+            widC: 0.45,
+            rC: 0.6,
+            ruffle: { a: rng.f(0.04, 0.07), f: rng.f(3, 5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+          })
+        );
+        // style arms (middle)
+        petals.push(
+          petalBase({
+            ord: 1,
+            phi: phF + rng.j(0.03),
+            r: L0 * 0.06,
+            y: 0.5,
+            L: L0 * rng.f(0.42, 0.5),
+            W: L0 * 0.1,
+            prof: { p: 0.7, eB: 0.8, eT: 0.5, b: 0.4, tw: 0.7 },
+            notch: 0.12,
+            tiltC: 4 * DEG,
+            tiltO: rng.f(50, 62) * DEG,
+            incC: 0.4,
+            incO: -0.2,
+            tipO: 0.3,
+            cupC: 1.1,
+            cupO: 0.9,
+            delay: 0.1,
+            lenC: 0.6,
+            widC: 0.5,
+            rC: 0.6,
+          })
+        );
+        // falls (outermost)
+        petals.push(
+          petalBase({
+            ord: 2,
+            phi: phF + rng.j(0.04),
+            r: L0 * 0.07,
+            y: 0,
+            L: L0 * rng.f(0.95, 1.05),
+            W: L0 * rng.f(0.3, 0.36),
+            prof: { p: 0.66, eB: 1.2, eT: 0.6, b: 0.12 },
+            tiltC: 4 * DEG,
+            tiltO: rng.f(58, 70) * DEG,
+            incC: 0.4,
+            incO: rng.f(-1.4, -1.0),
+            tipO: -0.2,
+            cupC: 1.1,
+            cupO: rng.f(0.2, 0.4),
+            twist: rng.j(0.1),
+            delay: 0,
+            lenC: 0.6,
+            widC: 0.45,
+            rC: 0.6,
+            ruffle: { a: rng.f(0.04, 0.07), f: rng.f(3, 5), ph: rng.f(0, 6), ph2: rng.f(0, 6) },
+          })
+        );
+      }
+      const H = L0 * rng.f(4.5, 5.5);
+      return {
+        petals,
+        ven: { kind: "tree", primaries: 5, conv: 0.75, midrib: true, relief: 0.04 },
+        stem: { H, r0: 2.8, lean: rng.f(0, 0.06), nod: rng.f(5, 15) * DEG, wiggle: 0.03 },
+        leaves: [],
+        // sword leaves in a flat fan: alternate sides, each a little more spread than the one inside it
+        basal: (() => {
+          const n = rng.i(4, 6);
+          const ph = rng.f(0, TAU);
+          return Array.from({ length: n }, (_, k) => ({
+            phi: ph + (k % 2) * Math.PI + (k - n / 2) * 0.1,
+            e: lerp(86, 60, k / (n - 1)) * DEG,
+            L: H * rng.f(0.55, 0.8) * (1 - 0.15 * (k / (n - 1))),
+            W: L0 * rng.f(0.11, 0.14),
+            prof: { p: 0.35, eB: 0.6, eT: 1.8, b: 0.8 },
+            droop: rng.f(0.1, 0.35),
+            fold: 0.35,
+            twist: rng.j(0.15),
+            ven: "parallel",
+            petiole: 0,
+          }));
+        })(),
+        buds: rng.chance(0.6) ? [{ t: rng.f(0.72, 0.85), phi: rng.f(0, TAU), e: 60 * DEG, len: L0 * 0.8, bend: -0.3, scale: 0.9, bloom: 0.05 }] : [],
+        headPitch: 22,
+      };
+    },
+
+    // frangipani: five spoon-shaped petals on a slender tube. Their narrow bases wind round one another
+    // where they leave the tube, each one's broad, rounded blade swept to the same side, the edges and
+    // tips rolling back a little; the buds are long, tightly wound spindles
+    frangipani(rng) {
+      const L0 = rng.f(34, 42);
+      const dir = rng.chance(0.5) ? 1 : -1;
+      const tube = L0 * rng.f(0.45, 0.6);
+      const rT = L0 * 0.055;
+      const petals = [];
+      for (let i = 0; i < 5; i++) {
+        petals.push(
+          petalBase({
+            ord: i,
+            phi: (i / 5) * TAU + rng.j(0.03),
+            r: rT * 0.8,
+            y: tube + i * 0.12,
+            L: L0 * rng.f(0.96, 1.04),
+            W: L0 * rng.f(0.42, 0.46),
+            prof: { p: 0.66, eB: 1.05, eT: 0.45, b: 0.16 },
+            skew: dir * rng.f(0.2, 0.3),
+            tiltC: 0,
+            tiltO: rng.f(22, 32) * DEG,
+            incC: 0.2,
+            incO: -rng.f(1.05, 1.3), // rises out of the tube, then turns out flat
+            tipO: rng.f(-0.35, -0.15),
+            cupC: 1.2,
+            cupO: rng.f(-0.2, -0.05), // the blade is very slightly domed, its edges rolled back
+            twist: dir * rng.f(0.1, 0.2),
+            twistC: dir * 1.6,
+            roll: dir * rng.f(0.32, 0.42),
+            curl: rng.f(0.25, 0.4),
+            noLayer: true,
+            delay: 0.04 * i,
+            lenC: 0.7,
+            widC: 0.26,
+            rC: 1,
+          })
+        );
+      }
+      const H = L0 * rng.f(4, 5);
+      const nl = rng.i(5, 7);
+      return {
+        petals,
+        centre: { kind: "corona", r0: rT * 0.7, R: rT, H: tube, flare: 1, frill: 0, ribs: 5, y: 0, grow: 1, hC: 1 },
+        ven: { kind: "tree", primaries: 3, conv: 0.85, relief: 0.03 },
+        stem: { H, r0: 3.4, lean: rng.f(0.05, 0.15), nod: rng.f(8, 20) * DEG, wiggle: 0.04 },
+        // long, blunt leaves crowded in a rosette below the flower stalk
+        leaves: Array.from({ length: nl }, (_, k) => ({
+          t: lerp(0.42, 0.62, k / (nl - 1)),
+          phi: k * GOLD,
+          e: rng.f(35, 60) * DEG,
+          L: L0 * rng.f(2.5, 3.1),
+          W: L0 * rng.f(0.3, 0.36),
+          prof: { p: 0.64, eB: 1.3, eT: 0.8, b: 0.03 },
+          droop: rng.f(0.3, 0.6),
+          fold: 0.12,
+          twist: rng.j(0.3),
+          ven: "pinnate",
+          loops: true,
+          petiole: L0 * 0.3,
+          petR: 1.3,
+        })),
+        basal: [],
+        // a cyme: wound buds on stalks that reach out past the open flower before turning up
+        buds: Array.from({ length: rng.i(2, 3) }, (_, k) => ({ t: 0.9, phi: k * 2.3 + rng.f(0, 1), e: rng.f(28, 40) * DEG, len: L0 * rng.f(1.5, 1.8), bend: -0.25, scale: 0.85, bloom: rng.pick([0.02, 0.06, 0.15]) })),
+        headPitch: 34,
+      };
+    },
+  };
+  const SPECIES = Object.keys(GEN);
+  const NAMES = { waterlily: "Water lily", sakura: "Cherry blossom" };
+  const nameOf = (t) => NAMES[t] || t[0].toUpperCase() + t.slice(1);
+
+  function makeSpec(seed, type) {
+    const t = type === "any" ? SPECIES[hash(seed, 99) % SPECIES.length] : type;
+    const spec = GEN[t](makeRng(hash(seed, t.charCodeAt(0) * 7919 + t.length)));
+    spec.type = t;
+    spec.seed = seed;
+    spec.nodDir = norm(rotAxis(V(0, 0, 1), V(0, 1, 0), makeRng(hash(seed, 7)).j(0.5)));
+    spec.leanDir = norm(rotAxis(V(1, 0, 0), V(0, 1, 0), makeRng(hash(seed, 8)).f(0, TAU)));
+    return spec;
+  }
+
+  // ---------------------------------------------------------------- plant assembly
+  function addHairs(G, tube, n, rng, t0 = 0, t1 = 1, owner) {
+    for (let i = 0; i < n; i++) {
+      const F = tube.frameAt(rng.f(t0, t1));
+      const th = rng.f(0, TAU);
+      const o = add(mul(F.N, Math.cos(th)), mul(F.B, Math.sin(th)));
+      const b = madd(F.p, o, F.r * 0.95);
+      const len = rng.f(2.2, 4);
+      const tip = madd(madd(b, o, len), F.T, len * 0.7);
+      addStroke(G, [b, lerpV(b, tip, 0.5), tip], "stem", owner);
+    }
+  }
+
+  // outward direction at a stem frame for a world azimuth, nudged toward the picture plane's sides
+  function sideways(F, phi) {
+    const a = phi - 0.45 * Math.sin(2 * phi);
+    const w = V(Math.cos(a), 0, Math.sin(a));
+    const o = sub(w, mul(F.T, dot(w, F.T)));
+    return vlen(o) < 1e-3 ? F.N : norm(o);
+  }
+
+  // where leaves, pads and side buds go is decided once per plant, against the fully open flower, so
+  // nothing on the stem moves while the Bloom or Veins sliders do
+  function buildPlant(spec, bloom, vd, plant) {
+    if (plant && !spec._layout) {
+      const layout = {};
+      plantScene(spec, 1, 0.5, true, layout, true);
+      spec._layout = layout;
+    }
+    return plantScene(spec, bloom, vd, plant, spec._layout, false);
+  }
+
+  function plantScene(spec, bloom, vd, plant, layout, deciding) {
+    const G = newScene();
+    const noise = makeNoise(hash(spec.seed, 5));
+    const rng = makeRng(hash(spec.seed, 4242));
+    if (!plant) {
+      buildHead(G, spec, frameFromAxis(V(0, 0, 0), V(0, 1, 0), 1), bloom, vd, noise, 0);
+      return finish(G);
+    }
+    const st = spec.stem;
+    const sideAxis = norm(cross(V(0, 1, 0), spec.nodDir));
+    const C = bentLine(
+      V(0, 0, 0),
+      V(0, 1, 0),
+      spec.nodDir,
+      (t) => st.lean * t + st.nod * smooth(0.55, 1, t) + st.wiggle * noise(t * 3 + 1.7),
+      st.H,
+      64,
+      (t) => st.wiggle * 2 * noise(t * 2.3 + 9.1)
+    );
+    void sideAxis;
+    const R = C.map((_, k) => {
+      const t = k / (C.length - 1);
+      let r = st.r0 * (1 - 0.35 * t);
+      if (st.hip) r += st.hip * Math.pow(Math.max(0, Math.sin((Math.PI * (t - 0.9)) / 0.1)), 0.7) * (t > 0.9 ? 1 : 0);
+      return r;
+    });
+    const stem = makeTube(G, C, R, "stem", { cutEnd: true });
+    const top = stem.frameAt(1);
+    buildHead(G, spec, frameFromAxis(top.p, top.T, 1), bloom, vd, noise, 0);
+
+    // Everything after the flower is placed against what has already grown: each leaf, pad and side bud
+    // is built where its design puts it and kept if its mesh stays clear of every earlier mesh (away from
+    // where it joins the stem); otherwise it is turned round the stem, moved, or made a little smaller —
+    // the nearest arrangement to the design that fits.
+    const reachOf = (sc) => sc * Math.max(...spec.petals.map((pp) => pp.r + pp.L), ...(spec.sepals || []).map((pp) => pp.r + pp.L));
+    const HC = 4;
+    const HT = 8;
+    const grid = new Map(); // mesh vertices
+    const tgrid = new Map(); // stalk centrelines (with radius)
+    const ik = (cx, cy, cz) => (cx + 4096) * 67108864 + (cy + 4096) * 8192 + (cz + 4096);
+    const push = (g, key, ...v) => {
+      let a = g.get(key);
+      if (!a) g.set(key, (a = []));
+      a.push(...v);
+    };
+    // mesh spacing: how far apart a surface's vertices are (two meshes can cross between vertices
+    // that far apart, so it sets how close counts as touching)
+    const spacing = (S) => {
+      const P = S.P;
+      let e = 0;
+      for (let i = 0; i + 1 < S.nr; i++)
+        for (const j of [0, S.nc >> 1, S.nc - 1]) {
+          const k = (i * S.nc + j) * 3;
+          const k2 = k + S.nc * 3;
+          e = Math.max(e, Math.hypot(P[k2] - P[k], P[k2 + 1] - P[k + 1], P[k2 + 2] - P[k + 2]));
+        }
+      for (let j = 0; j + 1 < S.nc; j++)
+        for (const i of [0, S.nr >> 1, S.nr - 1]) {
+          const k = (i * S.nc + j) * 3;
+          e = Math.max(e, Math.hypot(P[k + 3] - P[k], P[k + 4] - P[k + 1], P[k + 5] - P[k + 2]));
+        }
+      return e;
+    };
+    let maxE = 0;
+    const addObst = (from) => {
+      for (let si = from; si < G.surfaces.length; si++) {
+        const S = G.surfaces[si];
+        const P = S.P;
+        const e = spacing(S);
+        maxE = Math.max(maxE, e);
+        for (let k = 0; k < P.length; k += 3) push(grid, ik(Math.floor(P[k] / HC), Math.floor(P[k + 1] / HC), Math.floor(P[k + 2] / HC)), P[k], P[k + 1], P[k + 2], e);
+      }
+    };
+    // a stalk is solid: its centreline, finely sampled, with its radius
+    const addTube = (Cl, Rl) => {
+      for (let i = 0; i + 1 < Cl.length; i++) {
+        const n = Math.max(1, Math.ceil(vlen(sub(Cl[i + 1], Cl[i])) / 1.5));
+        for (let k = 0; k < n; k++) {
+          const q = lerpV(Cl[i], Cl[i + 1], k / n);
+          push(tgrid, ik(Math.floor(q.x / HT), Math.floor(q.y / HT), Math.floor(q.z / HT)), q.x, q.y, q.z, lerp(Rl[i], Rl[i + 1], k / n) + 0.5);
+        }
+      }
+    };
+    // how badly the meshes built since `from` crowd earlier ones (0 when clear); `quick` stops at the
+    // first clash
+    const crowding = (from, anchor, skipR, quick) => {
+      let bad = 0;
+      for (let si = from; si < G.surfaces.length; si++) {
+        const S = G.surfaces[si];
+        const P = S.P;
+        const e = spacing(S);
+        const n = Math.ceil((0.6 * Math.max(e, maxE) + 2) / HC);
+        for (let k = 0; k < P.length; k += 3) {
+          const x = P[k];
+          const y = P[k + 1];
+          const z = P[k + 2];
+          if (anchor && Math.hypot(x - anchor.x, y - anchor.y, z - anchor.z) < skipR) continue;
+          let hit = false;
+          const cx = Math.floor(x / HC);
+          const cy2 = Math.floor(y / HC);
+          const cz = Math.floor(z / HC);
+          for (let dx = -n; dx <= n && !hit; dx++)
+            for (let dy = -n; dy <= n && !hit; dy++)
+              for (let dz = -n; dz <= n && !hit; dz++) {
+                const a = grid.get(ik(cx + dx, cy2 + dy, cz + dz));
+                if (!a) continue;
+                for (let q = 0; q < a.length; q += 4) {
+                  const ux = a[q] - x;
+                  const uy = a[q + 1] - y;
+                  const uz = a[q + 2] - z;
+                  const tq = Math.max(2, 0.6 * Math.max(e, a[q + 3]));
+                  if (ux * ux + uy * uy + uz * uz < tq * tq) {
+                    hit = true;
+                    break;
+                  }
+                }
+              }
+          if (!hit) {
+            const thr = Math.max(2, 0.6 * e);
+            const tx = Math.floor(x / HT);
+            const ty = Math.floor(y / HT);
+            const tz = Math.floor(z / HT);
+            for (let dx = -1; dx <= 1 && !hit; dx++)
+              for (let dy = -1; dy <= 1 && !hit; dy++)
+                for (let dz = -1; dz <= 1 && !hit; dz++) {
+                  const a = tgrid.get(ik(tx + dx, ty + dy, tz + dz));
+                  if (!a) continue;
+                  for (let q = 0; q < a.length; q += 4) {
+                    const ux = a[q] - x;
+                    const uy = a[q + 1] - y;
+                    const uz = a[q + 2] - z;
+                    const tq = thr + a[q + 3];
+                    if (ux * ux + uy * uy + uz * uz < tq * tq) {
+                      hit = true;
+                      break;
+                    }
+                  }
+                }
+          }
+          if (hit) {
+            bad++;
+            if (quick) return bad;
+          }
+        }
+      }
+      return bad;
+    };
+    // build candidates in order of preference; keep the first that fits, else the least crowded
+    const place = (slot, cands, build, pre) => {
+      if (!deciding) {
+        if (layout[slot]) build(layout[slot]);
+        return;
+      }
+      const s0 = G.surfaces.length;
+      const k0 = G.strokes.length;
+      const n0 = G.nextId;
+      const undo = () => {
+        G.surfaces.length = s0;
+        G.strokes.length = k0;
+        G.nextId = n0;
+      };
+      const pass = pre ? cands.filter(pre) : cands;
+      for (const c of pass) {
+        const { anchor, skipR } = build(c);
+        if (crowding(s0, anchor, skipR, true) === 0) {
+          addObst(s0);
+          layout[slot] = c;
+          return c;
+        }
+        undo();
+      }
+      // nothing fits anywhere near its design: leave it out rather than let it pass through something
+      layout[slot] = null;
+      return null;
+    };
+    // cheap test for points (a stalk's line, a rough ball for a bud) before building anything
+    const ptsClear = (pts, thr) => {
+      const n = Math.ceil(thr / HC);
+      for (const p of pts) {
+        const cx = Math.floor(p.x / HC);
+        const cy2 = Math.floor(p.y / HC);
+        const cz = Math.floor(p.z / HC);
+        for (let dx = -n; dx <= n; dx++)
+          for (let dy = -n; dy <= n; dy++)
+            for (let dz = -n; dz <= n; dz++) {
+              const a = grid.get(ik(cx + dx, cy2 + dy, cz + dz));
+              if (!a) continue;
+              for (let q = 0; q < a.length; q += 4) if ((a[q] - p.x) ** 2 + (a[q + 1] - p.y) ** 2 + (a[q + 2] - p.z) ** 2 < thr * thr) return false;
+            }
+      }
+      return true;
+    };
+    // the nearest alternatives first: the design, turned a little either way, further round, lower, smaller
+    const variants = (o, key, step, extra) => {
+      const out = [o];
+      for (let k = 1; k <= 8; k++) for (const sg of [1, -1]) out.push({ ...o, [key]: o[key] + (sg * k * TAU) / 16 });
+      for (const e of extra) {
+        const o2 = { ...o, ...e };
+        out.push(o2);
+        for (let k = 1; k <= 8; k++) for (const sg of [1, -1]) out.push({ ...o2, [key]: o2[key] + (sg * k * TAU) / 16 });
+      }
+      void step;
+      return out;
+    };
+    const shrink = (o, f) => ({ L: o.L * f, W: o.W * f });
+
+    if (st.thorns) {
+      for (let i = 0; i < st.thorns; i++) {
+        const F = stem.frameAt(rng.f(0.05, 0.85));
+        const th = rng.f(0, TAU);
+        const o = add(mul(F.N, Math.cos(th)), mul(F.B, Math.sin(th)));
+        const len = rng.f(4, 7);
+        const b = madd(F.p, o, F.r * 0.9);
+        const b1 = madd(b, F.T, len * 0.55);
+        const b2 = madd(b, F.T, -len * 0.25);
+        const tip = madd(madd(b, o, len), F.T, -len * 0.45);
+        addStroke(G, [b1, lerpV(lerpV(b1, tip, 0.5), b, 0.12), tip, lerpV(b2, tip, 0.5), b2], "stem", stem.id);
+      }
+    }
+    if (st.hairs) addHairs(G, stem, st.hairs, rng, 0.05, 0.97, stem.id);
+
+    addObst(0); // stem and flower
+    addTube(C, R);
+    (spec.leaves || []).forEach((lf0, li) => {
+      const extra = [{ t: clamp(lf0.t - 0.06, 0.04, 1) }, { t: clamp(lf0.t - 0.12, 0.04, 1), ...shrink(lf0, 0.8) }, { t: clamp(lf0.t - 0.18, 0.04, 1), ...shrink(lf0, 0.65) }];
+      place("leaf" + li, variants(lf0, "phi", 0, extra), (lf) => {
+        const F = stem.frameAt(lf.t);
+        const o = sideways(F, lf.phi);
+        const dir = norm(add(mul(o, Math.cos(lf.e)), mul(F.T, Math.sin(lf.e))));
+        const ref = norm(sub(mul(F.T, Math.cos(lf.e)), mul(o, Math.sin(lf.e))));
+        buildLeaf(G, madd(F.p, o, F.r * 0.8), dir, ref, lf, vd, makeRng(hash(spec.seed, 5000 + li)), noise);
+        return { anchor: F.p, skipR: Math.max(F.r * 2.5 + 3, lf.L * 0.1) };
+      });
+    });
+    (spec.compound || []).forEach((cf0, ci) => {
+      const extra = [{ t: clamp(cf0.t - 0.06, 0.04, 1) }, { t: clamp(cf0.t - 0.12, 0.04, 1) }];
+      place("comp" + ci, variants(cf0, "phi", 0, extra), (cf) => {
+        const F = stem.frameAt(cf.t);
+        const o = sideways(F, cf.phi);
+        const dir = norm(add(mul(o, Math.cos(cf.e)), mul(F.T, Math.sin(cf.e))));
+        const ref = norm(sub(mul(F.T, Math.cos(cf.e)), mul(o, Math.sin(cf.e))));
+        buildCompound(G, madd(F.p, o, F.r * 0.8), dir, ref, cf, vd, makeRng(hash(spec.seed, 7000 + ci)), noise);
+        return { anchor: F.p, skipR: F.r * 2.5 + 3 };
+      });
+    });
+    (spec.basal || []).forEach((lf0, bi0) => {
+      const extra = [{ e: lf0.e + 12 * DEG }, { e: lf0.e + 24 * DEG, ...shrink(lf0, 0.8) }];
+      place("basal" + bi0, variants(lf0, "phi", 0, extra), (lf) => {
+        const o = V(Math.cos(lf.phi), 0, Math.sin(lf.phi));
+        const up = V(0, 1, 0);
+        const dir = norm(add(mul(o, Math.cos(lf.e)), mul(up, Math.sin(lf.e))));
+        const ref = norm(sub(mul(up, Math.cos(lf.e)), mul(o, Math.sin(lf.e))));
+        buildLeaf(G, madd(V(0, 1, 0), o, st.r0 * 1.2), dir, ref, lf, vd, makeRng(hash(spec.seed, 6000 + bi0)), noise);
+        // leaves from the same crown clasp one another where they leave it
+        return { anchor: V(0, 1, 0), skipR: Math.max(st.r0 * 3 + 4, lf.L * 0.14) };
+      });
+    });
+    (spec.peltate || []).forEach((pl0, pi) => {
+      // a pad on its own stalk: swing it round the plant, or raise or lower it
+      const rot = (pl, a) => {
+        const c = Math.cos(a);
+        const sn = Math.sin(a);
+        const rv = (v) => (v ? V(v.x * c - v.z * sn, v.y, v.x * sn + v.z * c) : v);
+        return { ...pl, base: rv(pl.base), lean: rv(pl.lean), ph: (pl.ph || 0) + a };
+      };
+      const cands = [pl0];
+      for (const [hf, df] of [[1, 1], [0.8, 1], [1.2, 1], [1, 1.8], [0.8, 1.8], [1.2, 2.6], [0.7, 2.6], [1, 3.4]]) {
+        // further from the flower's stalk, its own stalk leaning out more
+        const p1 = { ...pl0, h: pl0.h * hf, base: mul(pl0.base, df), tilt: pl0.tilt };
+        if (hf !== 1 || df !== 1) cands.push(p1);
+        for (let k = 1; k <= 6; k++) for (const sg of [1, -1]) cands.push(rot(p1, (sg * k * TAU) / 12));
+      }
+      place("pad" + pi, cands, (pl) => {
+        buildPeltate(G, pl, vd, makeRng(hash(spec.seed, 8000 + pi)));
+        return { anchor: pl.base, skipR: (pl.r0 || 3) * 2 + 2 };
+      });
+    });
+
+    (spec.buds || []).forEach((bd0, bi) => {
+      const cands = [bd0];
+      if (bd0.ground) {
+        for (let k = 1; k <= 6; k++)
+          for (const sg of [1, -1]) {
+            const a = (sg * k * TAU) / 12;
+            const c = Math.cos(a);
+            const sn = Math.sin(a);
+            const rv = (v) => V(v.x * c - v.z * sn, v.y, v.x * sn + v.z * c);
+            cands.push({ ...bd0, base: rv(bd0.base), dir: rv(bd0.dir) });
+          }
+      } else {
+        for (const lf of [1, 1.3, 0.7]) {
+          for (let it = 0; it < 6; it++) {
+            const t = clamp(bd0.t - it * 0.06, 0.35, 0.97);
+            for (let k = 0; k <= 8; k++) for (const sg of k === 0 || k === 8 ? [1] : [1, -1]) if (it || k || lf !== 1) cands.push({ ...bd0, t, len: bd0.len * lf, phi: bd0.phi + (sg * k * TAU) / 16 });
+          }
+        }
+      }
+      const budGeom = (bd) => {
+        let base;
+        let dir;
+        if (bd.ground) {
+          base = bd.base;
+          dir = bd.dir;
+        } else {
+          const F = stem.frameAt(bd.t);
+          const o = norm(add(mul(F.N, Math.cos(bd.phi)), mul(F.B, Math.sin(bd.phi))));
+          base = madd(F.p, o, F.r * 0.7);
+          dir = norm(add(mul(o, Math.cos(bd.e)), mul(F.T, Math.sin(bd.e))));
+        }
+        const toward = bd.bend >= 0 ? norm(sub(V(0, -1, 0), mul(dir, -dir.y))) : V(0, 1, 0);
+        return { base, Cb: bentLine(base, dir, toward, (t) => Math.abs(bd.bend) * Math.pow(t, 1.5), bd.len, 24) };
+      };
+      // a rough ball where the bud will be, and its stalk, must be clear before the bud is built
+      const rb = reachOf(bd0.scale) * (0.16 + 0.4 * smooth(0, 0.6, bd0.bloom)); // a closed bud is slim
+      const pre = (bd) => {
+        const { Cb } = budGeom(bd);
+        const tip = Cb[Cb.length - 1];
+        const T = norm(sub(tip, Cb[Cb.length - 2]));
+        const c = madd(tip, T, rb * 0.5);
+        const pts = Cb.slice(Math.floor(Cb.length * 0.3));
+        for (let i = 0; i < 40; i++) {
+          const y = 1 - (2 * (i + 0.5)) / 40;
+          const r = Math.sqrt(1 - y * y);
+          const ph = i * GOLD;
+          pts.push(add(c, mul(V(Math.cos(ph) * r, y, Math.sin(ph) * r), rb)));
+        }
+        if (!ptsClear(pts, 2.5)) return false;
+        for (const q of pts) {
+          const tx = Math.floor(q.x / HT);
+          const ty = Math.floor(q.y / HT);
+          const tz = Math.floor(q.z / HT);
+          for (let dx = -1; dx <= 1; dx++)
+            for (let dy = -1; dy <= 1; dy++)
+              for (let dz = -1; dz <= 1; dz++) {
+                const arr = tgrid.get(ik(tx + dx, ty + dy, tz + dz));
+                if (!arr) continue;
+                for (let k = 0; k < arr.length; k += 4) if ((arr[k] - q.x) ** 2 + (arr[k + 1] - q.y) ** 2 + (arr[k + 2] - q.z) ** 2 < (arr[k + 3] + 2) ** 2) return false;
+              }
+        }
+        return true;
+      };
+      place(
+        "bud" + bi,
+        cands,
+        (bd) => {
+          const { base, Cb } = budGeom(bd);
+          const tube = makeTube(G, Cb, Cb.map((_, k) => lerp(bd.ground ? st.r0 * 0.9 : 1.6, 1.2, k / (Cb.length - 1))), "stem", { cutEnd: !!bd.ground });
+          if (bd.hairs) addHairs(G, tube, bd.hairs, rng, 0.05, 1, tube.id);
+          const F = tube.frameAt(1);
+          buildHead(G, spec, frameFromAxis(F.p, F.T, bd.scale), bd.bloom, vd, noise, bi + 1);
+          return { anchor: base, skipR: bd.ground ? st.r0 * 2 + 2 : 8 };
+        },
+        pre
+      );
+    });
+    return finish(G);
+  }
+
+  function finish(G) {
+    let mn = V(Infinity, Infinity, Infinity);
+    let mx = V(-Infinity, -Infinity, -Infinity);
+    const acc = (x, y, z) => {
+      if (x < mn.x) mn.x = x;
+      if (y < mn.y) mn.y = y;
+      if (z < mn.z) mn.z = z;
+      if (x > mx.x) mx.x = x;
+      if (y > mx.y) mx.y = y;
+      if (z > mx.z) mx.z = z;
+    };
+    for (const s of G.surfaces) for (let k = 0; k < s.P.length; k += 3) acc(s.P[k], s.P[k + 1], s.P[k + 2]);
+    for (const st of G.strokes) for (const p of st.pts) acc(p.x, p.y, p.z);
+    const c = mul(add(mn, mx), 0.5);
+    let rH = 1;
+    for (const s of G.surfaces) for (let k = 0; k < s.P.length; k += 3) rH = Math.max(rH, Math.hypot(s.P[k] - c.x, s.P[k + 2] - c.z));
+    G.bounds = { c, rH, hy: Math.max(1, (mx.y - mn.y) / 2) };
+    return G;
+  }
+
+  // ---------------------------------------------------------------- render: projection, z-buffer, contours, visibility
+  function render(G, view, opts) {
+    const cy = Math.cos(view.yaw);
+    const sy = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch);
+    const sp = Math.sin(view.pitch);
+    const cam = (x, y, z) => {
+      const x1 = x * cy - z * sy;
+      const z1 = x * sy + z * cy;
+      return [x1, y * cp - z1 * sp, y * sp + z1 * cp];
+    };
+    const B = opts.fit || G.bounds;
+    const s = Math.min((0.44 * CW) / B.rH, (0.45 * CH) / (B.hy * Math.abs(cp) + B.rH * Math.abs(sp)));
+    const cc = cam(B.c.x, B.c.y, B.c.z);
+    const ox = CW / 2 - cc[0] * s;
+    const oy = CH / 2 + cc[1] * s;
+    const eps = 0.006 * Math.max(B.rH, B.hy);
+
+    const zs = opts.zscale || 1;
+    const ZW = Math.round(CW * zs);
+    const ZH = Math.round(CH * zs);
+    const hidden = opts.hidden !== false;
+    let zb = null;
+    let ib = null;
+    if (hidden) {
+      zb = new Float32Array(ZW * ZH).fill(-1e30);
+      ib = new Int32Array(ZW * ZH).fill(-1);
+    }
+
+    const strokes = G.strokes.slice();
+
+    for (const S of G.surfaces) {
+      const n = S.nr * S.nc;
+      const X = new Float32Array(n);
+      const Y = new Float32Array(n);
+      const Z = new Float32Array(n);
+      const CP = new Float64Array(n * 3);
+      for (let k = 0; k < n; k++) {
+        const q = cam(S.P[k * 3], S.P[k * 3 + 1], S.P[k * 3 + 2]);
+        CP[k * 3] = q[0];
+        CP[k * 3 + 1] = q[1];
+        CP[k * 3 + 2] = q[2];
+        X[k] = (ox + q[0] * s) * zs;
+        Y[k] = (oy - q[1] * s) * zs;
+        Z[k] = q[2];
+      }
+      if (hidden) {
+        for (let i = 0; i < S.nr - 1; i++) {
+          for (let j = 0; j < S.nc - 1; j++) {
+            const a = i * S.nc + j;
+            const b = a + 1;
+            const c = a + S.nc + 1;
+            const d = a + S.nc;
+            rasterTri(zb, ib, ZW, ZH, X[a], Y[a], Z[a], X[b], Y[b], Z[b], X[c], Y[c], Z[c], S.id);
+            rasterTri(zb, ib, ZW, ZH, X[a], Y[a], Z[a], X[c], Y[c], Z[c], X[d], Y[d], Z[d], S.id);
+          }
+        }
+      }
+      if (S.contour && opts.contours !== false) {
+        for (const chain of contourChains(S, CP)) {
+          addStroke({ strokes }, chain.map(([ss, tt]) => S.fn(ss, tt)), S.layer, S.id);
+        }
+      }
+    }
+
+    const out = [];
+    for (const st of strokes) {
+      const P = st.pts.map((p) => {
+        const q = cam(p.x, p.y, p.z);
+        return [ox + q[0] * s, oy - q[1] * s, q[2]];
+      });
+      if (!hidden) {
+        const flat = [];
+        for (const p of P) flat.push(p[0], p[1]);
+        out.push({ layer: st.layer, pts: flat });
+        continue;
+      }
+      const vis = (x, y, z) => {
+        const px = Math.floor(x * zs);
+        const py = Math.floor(y * zs);
+        if (px < 0 || py < 0 || px >= ZW || py >= ZH) return false;
+        const k = py * ZW + px;
+        const zz = zb[k];
+        if (zz < -1e29) return true;
+        if (st.owner >= 0 && ib[k] === st.owner) return z >= zz - eps * 6;
+        return z >= zz - eps;
+      };
+      let run = null;
+      const flush = () => {
+        if (run && run.length >= 4) {
+          let L = 0;
+          for (let i = 2; i < run.length; i += 2) L += Math.hypot(run[i] - run[i - 2], run[i + 1] - run[i - 1]);
+          if (L > 1.2) out.push({ layer: st.layer, pts: run });
+        }
+        run = null;
+      };
+      let prevVis = vis(P[0][0], P[0][1], P[0][2]);
+      if (prevVis) run = [P[0][0], P[0][1]];
+      for (let i = 1; i < P.length; i++) {
+        const a = P[i - 1];
+        const b = P[i];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const n = Math.max(1, Math.ceil(L / 0.8));
+        for (let k = 1; k <= n; k++) {
+          const t = k / n;
+          const x = a[0] + (b[0] - a[0]) * t;
+          const y = a[1] + (b[1] - a[1]) * t;
+          const z = a[2] + (b[2] - a[2]) * t;
+          const v = vis(x, y, z);
+          if (v !== prevVis) {
+            if (v) run = [x, y];
+            else {
+              run.push(x, y);
+              flush();
+            }
+            prevVis = v;
+          } else if (v && k === n) {
+            run.push(x, y);
+          }
+        }
+      }
+      if (prevVis) flush();
+    }
+    return out;
+  }
+
+  function rasterTri(zb, ib, W, H, ax, ay, az, bx, by, bz, cx, cy, cz, id) {
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (Math.abs(area) < 1e-9) return;
+    const ia = 1 / area;
+    const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+    const maxX = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
+    const minY = Math.max(0, Math.floor(Math.min(ay, by, cy)));
+    const maxY = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
+    for (let y = minY; y <= maxY; y++) {
+      const py = y + 0.5;
+      for (let x = minX; x <= maxX; x++) {
+        const px = x + 0.5;
+        const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
+        if (w0 < -1e-6) continue;
+        const w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
+        if (w1 < -1e-6) continue;
+        const w2 = 1 - w0 - w1;
+        if (w2 < -1e-6) continue;
+        const z = w0 * az + w1 * bz + w2 * cz;
+        const k = y * W + x;
+        if (z > zb[k]) {
+          zb[k] = z;
+          ib[k] = id;
+        }
+      }
+    }
+  }
+
+  // silhouette / fold contours: zero set of (normal · view) on the param grid
+  function contourChains(S, CP) {
+    const { nr, nc, periodic } = S;
+    const f = new Float64Array(nr * nc);
+    const g = (i, j) => (i * nc + j) * 3;
+    for (let i = 0; i < nr; i++) {
+      const ip = Math.min(i + 1, nr - 1);
+      const im = Math.max(i - 1, 0);
+      for (let j = 0; j < nc; j++) {
+        let jp;
+        let jm;
+        if (periodic) {
+          jp = j === nc - 1 ? 1 : j + 1;
+          jm = j === 0 ? nc - 2 : j - 1;
+        } else {
+          jp = Math.min(j + 1, nc - 1);
+          jm = Math.max(j - 1, 0);
+        }
+        const a = g(ip, j);
+        const b = g(im, j);
+        const c = g(i, jp);
+        const d = g(i, jm);
+        const sx = CP[a] - CP[b];
+        const sy = CP[a + 1] - CP[b + 1];
+        const sz = CP[a + 2] - CP[b + 2];
+        const tx = CP[c] - CP[d];
+        const ty = CP[c + 1] - CP[d + 1];
+        const tz = CP[c + 2] - CP[d + 2];
+        const nx = sy * tz - sz * ty;
+        const ny = sz * tx - sx * tz;
+        const nz = sx * ty - sy * tx;
+        const L = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        f[i * nc + j] = L < 1e-9 ? NaN : nz / L;
+      }
+    }
+    const segs = [];
+    const pts = new Map();
+    const hId = (i, j) => (i * nc + (periodic && j === nc - 1 ? 0 : j)) * 2;
+    const vId = (i, j) => (i * nc + (periodic && j === nc - 1 ? 0 : j)) * 2 + 1;
+    const cross0 = (fa, fb) => (fa > 0) !== (fb > 0);
+    for (let i = 0; i < nr - 1; i++) {
+      for (let j = 0; j < nc - 1; j++) {
+        const a = f[i * nc + j];
+        const b = f[i * nc + j + 1];
+        const c = f[(i + 1) * nc + j + 1];
+        const d = f[(i + 1) * nc + j];
+        if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || Number.isNaN(d)) continue;
+        const hits = [];
+        if (cross0(a, b)) {
+          const id = hId(i, j);
+          pts.set(id, [i / (nr - 1), (j + a / (a - b)) / (nc - 1)]);
+          hits.push(id);
+        }
+        if (cross0(b, c)) {
+          const id = vId(i, j + 1);
+          pts.set(id, [(i + b / (b - c)) / (nr - 1), (j + 1) / (nc - 1)]);
+          hits.push(id);
+        }
+        if (cross0(d, c)) {
+          const id = hId(i + 1, j);
+          pts.set(id, [(i + 1) / (nr - 1), (j + d / (d - c)) / (nc - 1)]);
+          hits.push(id);
+        }
+        if (cross0(a, d)) {
+          const id = vId(i, j);
+          pts.set(id, [(i + a / (a - d)) / (nr - 1), j / (nc - 1)]);
+          hits.push(id);
+        }
+        if (hits.length === 2) segs.push(hits);
+        else if (hits.length === 4) {
+          segs.push([hits[0], hits[1]]);
+          segs.push([hits[2], hits[3]]);
+        }
+      }
+    }
+    const byEdge = new Map();
+    segs.forEach((sg, k) => {
+      for (const e of sg) {
+        if (!byEdge.has(e)) byEdge.set(e, []);
+        byEdge.get(e).push(k);
+      }
+    });
+    const used = new Uint8Array(segs.length);
+    const chains = [];
+    for (let k = 0; k < segs.length; k++) {
+      if (used[k]) continue;
+      used[k] = 1;
+      const chain = [segs[k][0], segs[k][1]];
+      for (const dirn of [1, 0]) {
+        for (;;) {
+          const end = dirn ? chain[chain.length - 1] : chain[0];
+          const next = (byEdge.get(end) || []).find((q) => !used[q]);
+          if (next === undefined) break;
+          used[next] = 1;
+          const other = segs[next][0] === end ? segs[next][1] : segs[next][0];
+          if (dirn) chain.push(other);
+          else chain.unshift(other);
+        }
+      }
+      chains.push(chain.map((e) => pts.get(e)));
+    }
+    return chains;
+  }
+
+  // ---------------------------------------------------------------- palettes
+  const LAYERS = ["leaf", "leafvein", "stem", "petal", "vein", "centre"];
+  const THEMES = {
+    night: {
+      bg: "#0e1013",
+      ink: "#eef1f2",
+      multi: { petal: "#f3efe7", vein: "#e3a1ab", centre: "#f0c35c", stem: "#9cc48a", leaf: "#9cc48a", leafvein: "#6e9a62" },
+    },
+    paper: {
+      bg: "#f2ede3",
+      ink: "#1e1c1a",
+      multi: { petal: "#2a2622", vein: "#b4536a", centre: "#c08516", stem: "#3f6b3a", leaf: "#3f6b3a", leafvein: "#7aa06f" },
+    },
+  };
+  const layerStyle = (layer) => {
+    const th = THEMES[state.theme];
+    const minor = layer === "vein" || layer === "leafvein";
+    return { color: state.multi ? th.multi[layer] : th.ink, alpha: minor ? 0.62 : 0.95, width: state.weight * (minor ? 0.8 : 1) };
+  };
+
+  // ---------------------------------------------------------------- app state + UI
+  const state = {
+    seed: 1,
+    type: "any",
+    bloom: 1,
+    veins: 0.55,
+    plant: true,
+    hidden: true,
+    multi: false,
+    theme: "night",
+    weight: 1.1,
+    yaw: 0,
+    pitch: 12 * DEG,
+  };
+
+  let spec = null;
+  let geom = null;
+  let lines = [];
+  let dirtyGeom = true;
+  let pending = 0;
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const DPR = 2;
+  canvas.width = CW * DPR;
+  canvas.height = CH * DPR;
+
+  function readHash() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.has("s")) state.seed = parseInt(h.get("s"), 10) >>> 0;
+    else state.seed = (Math.random() * 1e6) | 0;
+    if (h.has("t") && (h.get("t") === "any" || SPECIES.includes(h.get("t")))) state.type = h.get("t");
+    if (h.has("b")) state.bloom = clamp(parseFloat(h.get("b")), 0, 1);
+    if (h.has("v")) state.veins = clamp(parseFloat(h.get("v")), 0, 2);
+    if (h.has("p")) state.plant = h.get("p") === "1";
+    if (h.has("th") && THEMES[h.get("th")]) state.theme = h.get("th");
+    if (h.has("m")) state.multi = h.get("m") === "1";
+    if (h.has("y")) state.yaw = parseFloat(h.get("y")) * DEG;
+    if (h.has("x")) state.pitch = parseFloat(h.get("x")) * DEG;
+  }
+  function writeHash() {
+    const h = new URLSearchParams({
+      s: state.seed,
+      t: state.type,
+      b: state.bloom.toFixed(2),
+      v: state.veins.toFixed(2),
+      p: state.plant ? 1 : 0,
+      th: state.theme,
+      m: state.multi ? 1 : 0,
+      y: Math.round(state.yaw / DEG),
+      x: Math.round(state.pitch / DEG),
+    });
+    try {
+      history.replaceState(null, "", "#" + h.toString());
+    } catch (e) {
+      /* sandboxed frames */
+    }
+  }
+
+  function defaultView() {
+    state.pitch = (state.plant ? spec.plantPitch || 12 : spec.headPitch || 32) * DEG;
+    state.yaw = 0;
+  }
+
+  // close-up framing is set by the mature flower, so a bud is drawn small and visibly grows
+  function headFit() {
+    if (state.plant) return null;
+    const reach = Math.max(...spec.petals.map((pp) => pp.r + pp.L), ...(spec.sepals || []).map((pp) => pp.r + pp.L));
+    return { c: V(0, reach * 0.3, 0), rH: reach * 1.02, hy: reach * 0.7 };
+  }
+
+  function rebuildSpec() {
+    spec = makeSpec(state.seed, state.type);
+    dirtyGeom = true;
+  }
+
+  function requestRender(low = false) {
+    if (pending) cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      doRender(low);
+    });
+  }
+
+  // dragging and releasing render exactly the same geometry and hidden-line pass; `low` only
+  // defers writing the URL until the gesture ends
+  function doRender(low) {
+    if (dirtyGeom || !geom) {
+      geom = buildPlant(spec, state.bloom, state.veins, state.plant);
+      dirtyGeom = false;
+    }
+    lines = render(geom, { yaw: state.yaw, pitch: state.pitch }, { hidden: state.hidden, contours: true, fit: headFit() });
+    paint();
+    updateLabel();
+    if (!low) writeHash();
+  }
+
+  function paint() {
+    const th = THEMES[state.theme];
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = th.bg;
+    ctx.fillRect(0, 0, CW, CH);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const layer of LAYERS) {
+      const st = layerStyle(layer);
+      ctx.strokeStyle = st.color;
+      ctx.globalAlpha = st.alpha;
+      ctx.lineWidth = st.width;
+      ctx.beginPath();
+      for (const l of lines) {
+        if (l.layer !== layer) continue;
+        const p = l.pts;
+        ctx.moveTo(p[0], p[1]);
+        for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    document.documentElement.style.setProperty("--stage", th.bg);
+    document.body.dataset.theme = state.theme;
+  }
+
+  function updateLabel() {
+    const name = nameOf(spec.type);
+    document.getElementById("specimen").textContent = `${name} · No. ${state.seed}`;
+    const si = document.getElementById("seed");
+    if (document.activeElement !== si) si.value = state.seed;
+  }
+
+  // ---------------------------------------------------------------- export
+  const f2 = (v) => (Math.round(v * 100) / 100).toString();
+  function buildSvg(ls) {
+    const th = THEMES[state.theme];
+    const out = [];
+    out.push('<?xml version="1.0" encoding="UTF-8"?>');
+    out.push(
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="${CW}" height="${CH}" viewBox="0 0 ${CW} ${CH}">`
+    );
+    out.push(`<rect id="background" width="100%" height="100%" fill="${th.bg}"/>`);
+    LAYERS.forEach((layer, li) => {
+      const st = layerStyle(layer);
+      const paths = ls.filter((l) => l.layer === layer);
+      if (!paths.length) return;
+      out.push(
+        `<g id="${layer}" inkscape:groupmode="layer" inkscape:label="${li + 1}-${layer}" fill="none" stroke="${st.color}" stroke-opacity="${st.alpha}" stroke-width="${f2(st.width)}" stroke-linecap="round" stroke-linejoin="round">`
+      );
+      for (const l of paths) {
+        const p = l.pts;
+        let d = `M${f2(p[0])} ${f2(p[1])}`;
+        for (let i = 2; i < p.length; i += 2) d += `L${f2(p[i])} ${f2(p[i + 1])}`;
+        out.push(`<path d="${d}"/>`);
+      }
+      out.push("</g>");
+    });
+    out.push("</svg>");
+    return out.join("\n");
+  }
+  const fname = (ext) => `bloom_${spec.type}_${state.seed}.${ext}`;
+  function download(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  function exportSvg() {
+    download(new Blob([buildSvg(lines)], { type: "image/svg+xml" }), fname("svg"));
+  }
+  function exportPng() {
+    canvas.toBlob((b) => b && download(b, fname("png")), "image/png");
+  }
+  // a turntable bloom: the flower opens from bud while turning once around, both on one ease-in-out
+  // curve; every frame is saved as a PNG (as drawn on screen) and as a plotter-ready SVG
+  async function exportFrames() {
+    const btn = document.getElementById("framesBtn");
+    btn.disabled = true;
+    const N = 60;
+    const fit = headFit() || buildPlant(spec, 1, state.veins, state.plant).bounds;
+    const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const entries = [];
+    const keep = lines;
+    const base = `bloom_${spec.type}_${state.seed}`;
+    try {
+      for (let f = 0; f < N; f++) {
+        btn.textContent = `${f + 1}/${N}`;
+        await new Promise((r) => setTimeout(r, 0));
+        const e = ease(f / (N - 1));
+        const g = buildPlant(spec, e, state.veins, state.plant);
+        const ls = render(g, { yaw: state.yaw + TAU * e, pitch: state.pitch }, { hidden: state.hidden, contours: true, fit });
+        const num = String(f).padStart(3, "0");
+        entries.push({ name: `svg/${base}_${num}.svg`, bytes: new TextEncoder().encode(buildSvg(ls)) });
+        lines = ls;
+        paint();
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+        entries.push({ name: `png/${base}_${num}.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
+      }
+    } finally {
+      lines = keep;
+      paint();
+      btn.textContent = "Frames";
+      btn.disabled = false;
+    }
+    download(buildZip(entries), `${base}_frames.zip`);
+  }
+
+  const CRC = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let j = 0; j < 8; j++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(b) {
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function buildZip(entries) {
+    const parts = [];
+    const central = [];
+    let off = 0;
+    for (const e of entries) {
+      const nb = new TextEncoder().encode(e.name);
+      const crc = crc32(e.bytes);
+      const lh = new Uint8Array(30 + nb.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, e.bytes.length, true);
+      lv.setUint32(22, e.bytes.length, true);
+      lv.setUint16(26, nb.length, true);
+      lh.set(nb, 30);
+      parts.push(lh, e.bytes);
+      const ch = new Uint8Array(46 + nb.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, e.bytes.length, true);
+      cv.setUint32(24, e.bytes.length, true);
+      cv.setUint16(28, nb.length, true);
+      cv.setUint32(42, off, true);
+      ch.set(nb, 46);
+      central.push(ch);
+      off += lh.length + e.bytes.length;
+    }
+    const csize = central.reduce((s, p) => s + p.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, csize, true);
+    ev.setUint32(16, off, true);
+    return new Blob([...parts, ...central, end], { type: "application/zip" });
+  }
+
+  // ---------------------------------------------------------------- wiring
+  function bindUI() {
+    const $ = (id) => document.getElementById(id);
+    const speciesEl = $("species");
+    for (const t of ["any", ...SPECIES]) {
+      const b = document.createElement("button");
+      b.className = "chip";
+      b.dataset.t = t;
+      b.textContent = t === "any" ? "Any" : nameOf(t);
+      b.onclick = () => {
+        state.type = t;
+        syncUI();
+        rebuildSpec();
+        requestRender();
+      };
+      speciesEl.appendChild(b);
+    }
+    const newSeed = () => {
+      state.seed = (Math.random() * 1e6) | 0;
+      rebuildSpec();
+      requestRender();
+    };
+    $("newBtn").onclick = newSeed;
+    $("seed").onchange = (e) => {
+      state.seed = (parseInt(e.target.value, 10) || 0) >>> 0;
+      rebuildSpec();
+      requestRender();
+    };
+    const slider = (id, key) => {
+      const el = $(id);
+      el.oninput = () => {
+        state[key] = parseFloat(el.value);
+        dirtyGeom = true;
+        requestRender(true);
+      };
+      el.onchange = () => requestRender(false);
+    };
+    slider("bloom", "bloom");
+    slider("veins", "veins");
+    $("weight").oninput = (e) => {
+      state.weight = parseFloat(e.target.value);
+      paint();
+    };
+    const toggle = (id, key, geomDirty, after) => {
+      $(id).onclick = () => {
+        state[key] = !state[key];
+        if (after) after();
+        if (geomDirty) dirtyGeom = true;
+        syncUI();
+        requestRender();
+      };
+    };
+    toggle("plantT", "plant", true, () => {
+      defaultView();
+    });
+    toggle("hiddenT", "hidden", false);
+    toggle("multiT", "multi", false);
+    $("themeT").onclick = () => {
+      state.theme = state.theme === "night" ? "paper" : "night";
+      syncUI();
+      paint();
+      writeHash();
+    };
+    $("svgBtn").onclick = exportSvg;
+    $("pngBtn").onclick = exportPng;
+    $("framesBtn").onclick = exportFrames;
+
+    let drag = null;
+    canvas.addEventListener("pointerdown", (e) => {
+      drag = { x: e.clientX, y: e.clientY, yaw: state.yaw, pitch: state.pitch };
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const k = (Math.PI * 1.2) / canvas.clientWidth;
+      state.yaw = drag.yaw - (e.clientX - drag.x) * k;
+      state.pitch = clamp(drag.pitch + (e.clientY - drag.y) * k, -80 * DEG, 85 * DEG);
+      requestRender(true);
+    });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      requestRender(false);
+    };
+    canvas.addEventListener("pointerup", end);
+    canvas.addEventListener("pointercancel", end);
+    window.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT") return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        newSeed();
+      }
+    });
+  }
+
+  function syncUI() {
+    const $ = (id) => document.getElementById(id);
+    for (const b of document.querySelectorAll(".chip")) b.classList.toggle("on", b.dataset.t === state.type);
+    $("bloom").value = state.bloom;
+    $("veins").value = state.veins;
+    $("weight").value = state.weight;
+    $("plantT").classList.toggle("on", state.plant);
+    $("hiddenT").classList.toggle("on", state.hidden);
+    $("multiT").classList.toggle("on", state.multi);
+    $("themeT").textContent = state.theme === "night" ? "Night" : "Paper";
+  }
+
+  readHash();
+  rebuildSpec();
+  bindUI();
+  syncUI();
+  requestRender();
+
+  window.__bloom = { state, buildPlant, makeSpec, render, SPECIES, rerender: () => { dirtyGeom = true; doRender(false); } };
+})();
+
+</script>
+  </body>
+</html>
