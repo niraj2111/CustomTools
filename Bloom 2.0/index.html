@@ -1199,6 +1199,9 @@
     // where it attaches moves outward as the receptacle grows (a composite head grows with its disc)
     const rNow = pp.r * lerp(pp.rC ?? 0.6, 1, headOpen ?? open);
     const og = smooth(0, 1, open);
+    // at full bloom a petal keeps turning past its designed pose and flattens out, so the head reaches
+    // its fullest opening instead of stopping short
+    const ext = smooth(0.45, 1, open);
     // growth: petals elongate first and widen later; a young petal is narrower and more pointed;
     // inner petals form later, so in the bud they are younger and smaller and catch up as it opens
     const gl = Math.pow(og, 0.8);
@@ -1233,7 +1236,7 @@
       y0: pp.y * (rNow / Math.max(pp.r, 1e-6)), // the attachment moves with the growing receptacle
       L: Lnow,
       W: Wnow,
-      tilt: lerp(budTilt, pp.tiltO, og),
+      tilt: lerp(budTilt, pp.tiltO + 14 * DEG * ext, og),
       // a young petal is narrower and more pointed: a broad or notched tip fills out as it grows
       prof: { ...pp.prof, eT: lerp(Math.max(pp.prof.eT, 1), pp.prof.eT, gw), b: pp.prof.b * lerp(0.7, 1, gw), tw: (pp.prof.tw || 0) * gw },
       notch: (pp.notch || 0) * gw,
@@ -1244,7 +1247,7 @@
       curv: (v) => inc + tip * 4.4 * smooth(0.55, 1, v),
       // a bud may be wound tighter than the open petal is twisted (frangipani's spindle buds)
       twist: lerp(pp.twistC ?? pp.twist * 0.3, pp.twist, open),
-      cup: lerp(pp.cupC, pp.cupO, open),
+      cup: lerp(pp.cupC, pp.cupO, open) * (1 - 0.35 * ext),
       fold: pp.fold || 0,
       ruffle: pp.ruffle ? { ...pp.ruffle, a: pp.ruffle.a * open } : null,
     });
@@ -1310,7 +1313,7 @@
     makeTube(G, C, R, layer, { cols: 9 });
   }
 
-  function buildStamens(G, T, st, open) {
+  function buildStamens(G, T, st, open, clear) {
     const up = V(0, 1, 0);
     for (let i = 0; i < st.n; i++) {
       const phi = st.n <= 8 ? (i / st.n) * TAU + st.rot : i * GOLD;
@@ -1318,17 +1321,26 @@
       const g = lerp(0.45, 1, open);
       const rr = (st.n <= 8 ? st.r : st.r * lerp(0.75, 1.1, (i * 0.618) % 1)) * g;
       const radial = V(Math.cos(phi), 0, Math.sin(phi));
-      const len = st.len * (st.n <= 8 ? 1 : lerp(0.75, 1.1, ((i * 0.37) % 1))) * g;
+      const len0 = st.len * (st.n <= 8 ? 1 : lerp(0.75, 1.1, ((i * 0.37) % 1))) * g;
       const spread = lerp(st.spread * 0.3, st.spread, open);
       const b = add(mul(radial, rr), mul(up, st.y));
-      const p1 = add(b, mul(up, len * 0.55));
-      const p2 = add(b, mul(add(mul(up, Math.cos(spread)), mul(radial, Math.sin(spread))), len));
-      const pts = [];
-      for (let k = 0; k <= 10; k++) {
-        const t = k / 10;
-        const a = lerpV(b, p1, t);
-        const c = lerpV(p1, p2, t);
-        pts.push(lerpV(a, c, t));
+      // a filament that would poke out through a petal is shortened until it stays inside the cup
+      let len = len0;
+      let p1;
+      let p2;
+      let pts;
+      for (let tries = 0; ; tries++) {
+        p1 = add(b, mul(up, len * 0.55));
+        p2 = add(b, mul(add(mul(up, Math.cos(spread)), mul(radial, Math.sin(spread))), len));
+        pts = [];
+        for (let k = 0; k <= 10; k++) {
+          const t = k / 10;
+          const a = lerpV(b, p1, t);
+          const c = lerpV(p1, p2, t);
+          pts.push(lerpV(a, c, t));
+        }
+        if (!clear || tries >= 8 || pts.every(clear)) break;
+        len *= 0.86;
       }
       addStroke(G, pts.map((p) => Tp(T, p)), "centre");
       const tan = norm(sub(p2, p1));
@@ -1339,12 +1351,19 @@
     }
   }
 
-  function buildPistil(G, T, pi, open) {
-    const top = V(pi.bend * open, pi.len, 0);
-    const pts = [];
-    for (let k = 0; k <= 12; k++) {
-      const t = k / 12;
-      pts.push(V(top.x * t * t, top.y * t + pi.y, 0));
+  function buildPistil(G, T, pi, open, clear) {
+    // the style is shortened, like the stamens, until it sits inside the petals rather than through them
+    let kk = 1;
+    let pts;
+    for (let tries = 0; ; tries++) {
+      const top = V(pi.bend * open, pi.len * kk, 0);
+      pts = [];
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12;
+        pts.push(V(top.x * t * t, top.y * t + pi.y, 0));
+      }
+      if (!clear || tries >= 8 || pts.every(clear)) break;
+      kk *= 0.86;
     }
     addStroke(G, pts.map((p) => Tp(T, p)), "centre");
     const tipP = pts[pts.length - 1];
@@ -1631,8 +1650,15 @@
       const rng = makeRng(hash(spec.seed, 3000 + i + salt * 977));
       buildPetal(G, pp, smooth(0, 0.6, bloom), T, { kind: "tree", primaries: 1, nTerm: 1, conv: 0.9, relief: 0.05 }, vd, rng, noise, layersS, occ, cy, headOpen);
     });
-    if (spec.stamens && bloom > 0.2) buildStamens(G, T, spec.stamens, open);
-    if (spec.pistil && bloom > 0.2) buildPistil(G, T, spec.pistil, open);
+    // a point in the head's own frame counts as clear when it lies inside the petal cup (on the axis side
+    // of the outermost petal at its direction) or where no petal is
+    const clear = (p) => {
+      const [d, th, ps] = toShell(T, cy, Tp(T, p));
+      const o = occ.at(th, d);
+      return o < 0 || ps <= o + 0.03;
+    };
+    if (spec.stamens && bloom > 0.2) buildStamens(G, T, spec.stamens, open, clear);
+    if (spec.pistil && bloom > 0.2) buildPistil(G, T, spec.pistil, open, clear);
   }
 
   // ---------------------------------------------------------------- leaves
